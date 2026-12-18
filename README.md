@@ -159,6 +159,10 @@ vp run @effql/example-basic#start
 
 Or run the full smoke test used by CI: `vp run example:smoke`.
 
+## Testing against a database
+
+`@effql/testing` gives your tests a migrated, isolated database in one line: an in-memory PGlite (`TestDatabase.layerPglite`) or a throwaway schema on a real Postgres server (`TestDatabase.layerPg`). See [packages/testing](packages/testing/README.md).
+
 ## Status
 
 This is an early **Postgres-only** release.
@@ -178,6 +182,7 @@ Known limitations:
 
 - `crates/effql` — the Rust CLI and library (config, SQL lexer, Postgres analysis, code generation)
 - `packages/cli` — `@effql/cli`, a small Node launcher that runs the native binary
+- `packages/testing` — `@effql/testing`, test database Layers (PGlite or an isolated Postgres schema)
 - `npm/cli-*` — per-platform packages that carry the binaries
 - `examples/basic` — end-to-end example app
 
@@ -188,6 +193,7 @@ Publishing a GitHub release runs `.github/workflows/release.yml`, which:
 - checks that the tag matches `Cargo.toml`, `packages/cli` and every `npm/cli-*` version (`node scripts/prepare-npm.mjs check v0.2.0`)
 - builds the binary on each platform
 - copies the binaries into `npm/cli-*`, adds them to `@effql/cli` as `optionalDependencies`, and publishes the platform packages, then `@effql/cli`
+- builds and publishes `@effql/testing`
 
 It needs an `NPM_TOKEN` repository secret with publish rights to the `@effql` scope.
 
@@ -200,6 +206,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 vp install && vp check                       # JS: launcher, example, format
 vp run example:smoke
+EFFQL_TEST_DATABASE_URL=... vp run @effql/testing#test   # test Layers (PGlite always, Postgres when the URL is set)
 ```
 
 From inside this repository the `effql` launcher falls back to `target/release/effql` (then `target/debug`), so the example uses your local build.

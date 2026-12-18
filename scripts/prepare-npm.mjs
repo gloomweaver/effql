@@ -29,6 +29,7 @@ function check(tag) {
   const versions = {
     "Cargo.toml": cargoVersion,
     "packages/cli": readJson("packages/cli/package.json").version,
+    "packages/testing": readJson("packages/testing/package.json").version,
     ...Object.fromEntries(
       Object.keys(targets).map((key) => [
         `npm/cli-${key}`,

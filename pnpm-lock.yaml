@@ -189,6 +189,9 @@ catalogs:
     '@effect/sql-pg':
       specifier: ^4.2.1
       version: 4.2.1
+    '@effect/sql-pglite':
+      specifier: ^4.2.1
+      version: 4.2.1
     '@types/node':
       specifier: ^22.19.0
       version: 22.20.8
@@ -243,6 +246,30 @@ importers:
 
   packages/cli: {}
 
+  packages/testing:
+    devDependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@effect/sql-pg':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)
+      '@effect/sql-pglite':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.11.0(@types/node@22.20.8)(@vitest/ui@5.1.2)(typescript@7.1.2)
+
 packages:
 
   '@babel/code-frame@7.29.20':
@@ -277,6 +304,14 @@ packages:
     resolution: {integrity: sha512-C4WzGmF60i0oss4KAxw4XRgquLIx/dciz3DVFAxNluho0to5DXzfHLYXbvO00YNz/pngc3K89bTO8kmAFweV2w==}
     peerDependencies:
       effect: ^4.2.1
+
+  '@effect/sql-pglite@4.2.1':
+    resolution: {integrity: sha512-fTu3vACVpUD+sprnbaH25GfuBrcc7Nyb1RiB+bKswGJOLOwstsVKO0eIuZ4nC72DprO39VS1A0T3aJPl0MDZuQ==}
+    peerDependencies:
+      effect: ^4.2.1
+
+  '@electric-sql/pglite@0.5.17':
+    resolution: {integrity: sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g==}
 
   '@jridgewell/resolve-uri@3.1.3':
     resolution: {integrity: sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==}
@@ -1372,6 +1407,13 @@ snapshots:
   '@effect/sql-pg@4.2.1(effect@4.2.1)':
     dependencies:
       effect: 4.2.1
+
+  '@effect/sql-pglite@4.2.1(effect@4.2.1)':
+    dependencies:
+      '@electric-sql/pglite': 0.5.17
+      effect: 4.2.1
+
+  '@electric-sql/pglite@0.5.17': {}
 
   '@jridgewell/resolve-uri@3.1.3': {}
 

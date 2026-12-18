@@ -52,6 +52,44 @@ jobs:
         env:
           EFFQL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
 
+  testing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+          run-install: false
+
+      - name: Install dependencies
+        run: vp install --frozen-lockfile
+
+      - name: Test @effql/testing (PGlite and Postgres)
+        working-directory: packages/testing
+        run: vp test
+        env:
+          EFFQL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
   example:
     runs-on: ubuntu-latest
     timeout-minutes: 15

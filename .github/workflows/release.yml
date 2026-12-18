@@ -124,3 +124,18 @@ jobs:
 
       - name: Publish @effql/cli
         run: npm publish packages/cli --access public --provenance
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+          run-install: false
+
+      - name: Build @effql/testing
+        run: |
+          vp install --frozen-lockfile
+          vp pack
+        working-directory: packages/testing
+
+      - name: Publish @effql/testing
+        run: npm publish packages/testing --access public --provenance
