@@ -29,6 +29,7 @@ npx effql init                      # writes effql.toml and sql/queries.sql
 npx effql generate                  # analyzes queries and writes generated/index.ts
 npx effql check                     # exits 1 if generated/index.ts is out of date (for CI)
 npx effql check --from database     # check against db.url even when migrations are configured
+npx effql check --check-plans       # also fails on sequential scans no index can avoid
 npx effql prepare                   # writes the offline query cache .effql/ (commit it)
 npx effql generate --offline        # generates from .effql/ without a database
 npx effql generate --config ./db/effql.toml
@@ -282,6 +283,27 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
+
+## Query plan checks
+
+`effql check --check-plans` (or `generate --check-plans`) runs `EXPLAIN` on every query and reports the sequential scans that no index can avoid:
+
+```text
+sql/posts.sql:4: PostsByEditor: Seq Scan on posts with filter (editor_id = $1): no index serves it
+effql: 1 plan warning(s); add an index, or mark the query with -- effql:allow-seq-scan
+```
+
+Dev and CI databases are nearly empty, so plain `EXPLAIN` would show sequential scans everywhere. effql plans with `enable_seqscan = off` instead: Postgres then uses an index whenever one fits, and a `Seq Scan` left in the plan means there is none. Plans are generic (`EXPLAIN (GENERIC_PLAN)` on Postgres 16+, a prepared statement forced to a generic plan before that), so they do not depend on parameter values, and nothing is executed.
+
+Reported: a `Seq Scan` with a filter, and a `Seq Scan` that feeds a join. A full listing (`SELECT * FROM posts`) is not. `check` fails on any finding (as GitHub `::warning` annotations in Actions); `generate` only prints them. Silence an intentional scan with a comment in the query:
+
+```sql
+-- name: ExportPosts :many
+-- effql:allow-seq-scan
+SELECT * FROM posts WHERE created_at > @since;
+```
+
+The check needs a schema to EXPLAIN against: a database or migrations, not the offline cache.
 
 ## Offline mode
 

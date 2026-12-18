@@ -64,16 +64,59 @@ struct SourceArgs {
     /// Use the offline cache written by effql prepare (same as --from cache)
     #[arg(long)]
     offline: bool,
+    /// EXPLAIN every query and report sequential scans that no index can
+    /// avoid (check fails on them). Silence one query with a
+    /// `-- effql:allow-seq-scan` comment
+    #[arg(long)]
+    check_plans: bool,
 }
 
 impl SourceArgs {
-    fn source(&self) -> Option<SchemaSource> {
-        if self.offline {
-            Some(SchemaSource::Cache)
-        } else {
-            self.from.map(SourceArg::source)
+    fn options(&self) -> effql::Options {
+        effql::Options {
+            source: if self.offline {
+                Some(SchemaSource::Cache)
+            } else {
+                self.from.map(SourceArg::source)
+            },
+            check_plans: self.check_plans,
         }
     }
+}
+
+/// Prints `--check-plans` findings; returns whether there were any.
+fn report_plans(cwd: &std::path::Path, warnings: &[effql::plans::PlanWarning]) -> bool {
+    let github = std::env::var_os("GITHUB_ACTIONS").is_some();
+    for warning in warnings {
+        let file = warning
+            .source_file
+            .strip_prefix(cwd)
+            .unwrap_or(&warning.source_file);
+        eprintln!(
+            "{}:{}: {}: {}",
+            file.display(),
+            warning.line,
+            warning.query,
+            warning.message
+        );
+        if github {
+            println!(
+                "::warning file={},line={},title=effql plan {}::{}",
+                file.display(),
+                warning.line,
+                warning.query,
+                warning.message
+            );
+        }
+    }
+    if !warnings.is_empty() {
+        eprintln!(
+            "effql: {} plan warning(s); add an index, or mark the query with -- {}",
+            warnings.len(),
+            effql::plans::ALLOW_DIRECTIVE
+        );
+    }
+    !warnings.is_empty()
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -133,7 +176,8 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("  3. Run effql generate");
         }
         Command::Generate { config, source } => {
-            let result = effql::generate(&cwd, config.as_deref(), source.source())?;
+            let result = effql::generate(&cwd, config.as_deref(), source.options())?;
+            report_plans(&cwd, &result.plan_warnings);
             println!(
                 "Generated {} queries to {} (schema from {})",
                 result.query_count,
@@ -153,7 +197,15 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
         }
         Command::Check { config, source } => {
-            match effql::check(&cwd, config.as_deref(), source.source())? {
+            let outcome = effql::check(&cwd, config.as_deref(), source.options())?;
+            let result = match &outcome {
+                effql::CheckOutcome::UpToDate(result)
+                | effql::CheckOutcome::Stale { result, .. }
+                | effql::CheckOutcome::StaleCache { result, .. } => result,
+            };
+            let bad_plans = report_plans(&cwd, &result.plan_warnings);
+            match outcome {
+                effql::CheckOutcome::UpToDate(_) if bad_plans => return Ok(ExitCode::FAILURE),
                 effql::CheckOutcome::UpToDate(result) => {
                     println!(
                         "{} is up to date ({} queries, schema from {})",

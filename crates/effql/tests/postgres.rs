@@ -765,3 +765,66 @@ SELECT id FROM posts;
     assert!(module.contains("\"comments.comments_post_id_fkey\": CommentsPostIdFkeyViolation,"));
     assert!(module.contains("export const listPosts = SqlSchema.findAll({"));
 }
+
+#[test]
+fn check_plans_reports_scans_no_index_serves() {
+    let Some(fixture) = Fixture::new(
+        BLOG,
+        "-- name: GetPost :one
+SELECT id FROM posts WHERE id = @id;
+
+-- name: PostsByEditor :many
+SELECT id FROM posts WHERE editor_id = @editor;
+
+-- name: AuthorsOfPosts :many
+SELECT u.email FROM users u JOIN posts p ON p.author_id = u.id WHERE u.id = @id;
+
+-- name: AllPosts :many
+SELECT id FROM posts;
+
+-- name: PostsByEditorAllowed :many
+-- effql:allow-seq-scan
+SELECT id FROM posts WHERE editor_id = @editor;
+
+-- name: DeleteByEditor :exec
+DELETE FROM posts WHERE editor_id = @editor;
+",
+    ) else {
+        return;
+    };
+    let options = effql::Options {
+        source: Some(effql::SchemaSource::Database),
+        check_plans: true,
+    };
+    let (result, _) = effql::render(fixture.path(), None, options).unwrap();
+    let found: Vec<(String, String)> = result
+        .plan_warnings
+        .iter()
+        .map(|w| (w.query.clone(), w.message.clone()))
+        .collect();
+    let names: Vec<&str> = found.iter().map(|(q, _)| q.as_str()).collect();
+    assert_eq!(
+        names,
+        ["PostsByEditor", "AuthorsOfPosts", "DeleteByEditor"],
+        "{found:#?}"
+    );
+    assert!(
+        found[0].1.contains("posts with filter (editor_id = $1)"),
+        "{found:#?}"
+    );
+    // The join condition turns into a filter on posts.author_id.
+    assert!(
+        found[1].1.contains("posts with filter (author_id = $1)"),
+        "{found:#?}"
+    );
+
+    // The offline cache has no database to EXPLAIN against.
+    let offline = effql::Options {
+        source: Some(effql::SchemaSource::Cache),
+        check_plans: true,
+    };
+    let Err(error) = effql::render(fixture.path(), None, offline) else {
+        panic!("--check-plans read the offline cache");
+    };
+    assert!(error.to_string().contains("--check-plans needs a database"));
+}

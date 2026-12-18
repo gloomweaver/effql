@@ -10,6 +10,7 @@ pub mod generator;
 pub mod init;
 pub mod migrations;
 pub mod pglite;
+pub mod plans;
 pub mod query;
 pub mod sqlinfo;
 pub mod types;
@@ -52,6 +53,24 @@ impl SchemaSource {
     }
 }
 
+/// How generate, check and render get their schema.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Options {
+    /// Where the schema comes from (default: [`SchemaSource::default_for`]).
+    pub source: Option<SchemaSource>,
+    /// EXPLAIN every query and report sequential scans no index can avoid.
+    pub check_plans: bool,
+}
+
+impl From<Option<SchemaSource>> for Options {
+    fn from(source: Option<SchemaSource>) -> Self {
+        Self {
+            source,
+            check_plans: false,
+        }
+    }
+}
+
 pub struct GenerateResult {
     pub config_file: PathBuf,
     pub out_file: PathBuf,
@@ -59,6 +78,8 @@ pub struct GenerateResult {
     pub source: SchemaSource,
     /// Number of migrations applied, when the source is `Migrations`.
     pub migration_count: usize,
+    /// Findings of `--check-plans` (empty when it is off).
+    pub plan_warnings: Vec<plans::PlanWarning>,
 }
 
 struct Loaded {
@@ -67,14 +88,40 @@ struct Loaded {
     described: Vec<Described>,
     source: SchemaSource,
     migration_count: usize,
+    plan_warnings: Vec<plans::PlanWarning>,
 }
 
-fn load(cwd: &Path, config_file: Option<&Path>, source: Option<SchemaSource>) -> Result<Loaded> {
-    let config = config::load_config(cwd, config_file)?;
-    let source = source.unwrap_or_else(|| SchemaSource::default_for(&config));
-    let queries = query::load_queries(&config)?;
+/// Query descriptions and `--check-plans` findings.
+type Inspected = (Vec<Described>, Vec<plans::PlanWarning>);
 
-    let (described, migration_count) = match source {
+/// Describes the queries and, with `check_plans`, lints their plans.
+fn inspect(
+    client: &mut postgres::Client,
+    queries: &[ParsedQuery],
+    check_plans: bool,
+) -> Result<Inspected> {
+    let described = describe::describe_queries(client, queries)?;
+    let warnings = if check_plans {
+        plans::lint_queries(client, queries, &described)?
+    } else {
+        Vec::new()
+    };
+    Ok((described, warnings))
+}
+
+fn load(cwd: &Path, config_file: Option<&Path>, options: Options) -> Result<Loaded> {
+    let config = config::load_config(cwd, config_file)?;
+    let source = options
+        .source
+        .unwrap_or_else(|| SchemaSource::default_for(&config));
+    let queries = query::load_queries(&config)?;
+    if options.check_plans && source == SchemaSource::Cache {
+        bail!(
+            "--check-plans needs a database or migrations to EXPLAIN against, not the offline cache"
+        );
+    }
+
+    let ((described, plan_warnings), migration_count) = match source {
         SchemaSource::Database => {
             let mut client = db::connect(config.db_url()?).with_context(|| {
                 format!(
@@ -82,10 +129,15 @@ fn load(cwd: &Path, config_file: Option<&Path>, source: Option<SchemaSource>) ->
                     config.config_file.display()
                 )
             })?;
-            (describe::describe_queries(&mut client, &queries)?, 0)
+            (inspect(&mut client, &queries, options.check_plans)?, 0)
         }
-        SchemaSource::Migrations => describe_from_migrations(&config, &queries)?,
-        SchemaSource::Cache => (cache::read_all(&config.cache_dir, &queries)?, 0),
+        SchemaSource::Migrations => {
+            describe_from_migrations(&config, &queries, options.check_plans)?
+        }
+        SchemaSource::Cache => (
+            (cache::read_all(&config.cache_dir, &queries)?, Vec::new()),
+            0,
+        ),
     };
 
     Ok(Loaded {
@@ -94,6 +146,7 @@ fn load(cwd: &Path, config_file: Option<&Path>, source: Option<SchemaSource>) ->
         described,
         source,
         migration_count,
+        plan_warnings,
     })
 }
 
@@ -101,9 +154,9 @@ fn load(cwd: &Path, config_file: Option<&Path>, source: Option<SchemaSource>) ->
 pub fn render(
     cwd: &Path,
     config_file: Option<&Path>,
-    source: Option<SchemaSource>,
+    options: impl Into<Options>,
 ) -> Result<(GenerateResult, String)> {
-    let loaded = load(cwd, config_file, source)?;
+    let loaded = load(cwd, config_file, options.into())?;
     render_loaded(&loaded)
 }
 
@@ -117,6 +170,7 @@ fn render_loaded(loaded: &Loaded) -> Result<(GenerateResult, String)> {
             query_count: analyzed.len(),
             source: loaded.source,
             migration_count: loaded.migration_count,
+            plan_warnings: loaded.plan_warnings.clone(),
         },
         module,
     ))
@@ -126,7 +180,8 @@ fn render_loaded(loaded: &Loaded) -> Result<(GenerateResult, String)> {
 fn describe_from_migrations(
     config: &ResolvedConfig,
     queries: &[ParsedQuery],
-) -> Result<(Vec<Described>, usize)> {
+    check_plans: bool,
+) -> Result<(Inspected, usize)> {
     let Some(dir) = &config.migrations_dir else {
         bail!(
             "--from migrations needs a `migrations` directory in {}",
@@ -134,9 +189,9 @@ fn describe_from_migrations(
         );
     };
     let migrations = migrations::load_migrations(dir)?;
-    let describe = |client: &mut postgres::Client| -> Result<Vec<Described>> {
+    let describe = |client: &mut postgres::Client| {
         migrations::apply_migrations(client, &migrations)?;
-        describe::describe_queries(client, queries).with_context(|| {
+        inspect(client, queries, check_plans).with_context(|| {
             "Queries do not match the schema built from migrations; fix the query or the migration"
         })
     };
@@ -156,9 +211,9 @@ fn describe_from_migrations(
 pub fn generate(
     cwd: &Path,
     config_file: Option<&Path>,
-    source: Option<SchemaSource>,
+    options: impl Into<Options>,
 ) -> Result<GenerateResult> {
-    let (result, module) = render(cwd, config_file, source)?;
+    let (result, module) = render(cwd, config_file, options)?;
     if let Some(dir) = result.out_file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -193,7 +248,7 @@ pub fn prepare(
         SchemaSource::Cache => SchemaSource::Database,
         other => other,
     };
-    let loaded = load(cwd, config_file, Some(source))?;
+    let loaded = load(cwd, config_file, Some(source).into())?;
     // Fail on queries that would not generate (for example :one without columns).
     analyze::analyze_queries(&loaded.config, &loaded.queries, &loaded.described)?;
     let written = cache::write_all(&loaded.config.cache_dir, &loaded.queries, &loaded.described)?;
@@ -227,9 +282,9 @@ pub enum CheckOutcome {
 pub fn check(
     cwd: &Path,
     config_file: Option<&Path>,
-    source: Option<SchemaSource>,
+    options: impl Into<Options>,
 ) -> Result<CheckOutcome> {
-    let loaded = load(cwd, config_file, source)?;
+    let loaded = load(cwd, config_file, options.into())?;
     let (result, module) = render_loaded(&loaded)?;
     let current = std::fs::read_to_string(&result.out_file).ok();
     if current.as_deref() != Some(module.as_str()) {

@@ -50,6 +50,12 @@ pub struct PgField {
 }
 
 impl PgType {
+    /// The type as SQL, schema-qualified and quoted (`"pg_catalog"."_int4"`).
+    pub fn sql_name(&self) -> String {
+        let quote = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+        format!("{}.{}", quote(&self.schema), quote(&self.name))
+    }
+
     pub fn simple(name: &str) -> Self {
         Self {
             name: name.to_owned(),
