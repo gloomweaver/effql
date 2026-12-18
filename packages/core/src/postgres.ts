@@ -305,7 +305,7 @@ function mapType(
 
     return {
       tsType: type.enumValues.map((value) => JSON.stringify(value)).join(" | "),
-      schema: `Schema.Literal(${values})`,
+      schema: `Schema.Literals([${values}])`,
     };
   }
 
@@ -323,7 +323,7 @@ function resolvePgTypeByName(
 
   switch (pgType.toLowerCase()) {
     case "uuid":
-      return { tsType: "string", schema: "Schema.UUID" };
+      return { tsType: "string", schema: "Schema.String.check(Schema.isUUID())" };
     case "text":
     case "varchar":
     case "bpchar":
@@ -331,7 +331,6 @@ function resolvePgTypeByName(
     case "name":
     case "citext":
     case "date":
-    case "time":
     case "timetz":
       return { tsType: "string", schema: "Schema.String" };
     case "bool":
@@ -342,12 +341,13 @@ function resolvePgTypeByName(
     case "float8":
       return { tsType: "number", schema: "Schema.Number" };
     case "int8":
-      return { tsType: "bigint", schema: "Schema.BigIntFromSelf" };
+    case "time":
+      return { tsType: "bigint", schema: "Schema.BigInt" };
     case "numeric":
       return { tsType: "string", schema: "Schema.String" };
     case "timestamp":
     case "timestamptz":
-      return { tsType: "Date", schema: "Schema.DateFromSelf" };
+      return { tsType: "Date", schema: "Schema.Date" };
     case "json":
     case "jsonb":
       return { tsType: "unknown", schema: "Schema.Unknown" };

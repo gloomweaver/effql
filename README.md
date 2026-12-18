@@ -4,7 +4,7 @@
 [![npm: @effql/cli](https://img.shields.io/npm/v/%40effql%2Fcli?label=%40effql%2Fcli)](https://www.npmjs.com/package/@effql/cli)
 [![npm: @effql/core](https://img.shields.io/npm/v/%40effql%2Fcore?label=%40effql%2Fcore)](https://www.npmjs.com/package/@effql/core)
 
-`effql` is a `sqlc`-style TypeScript code generator for `effect` / `@effect/sql`.
+`effql` is a `sqlc`-style TypeScript code generator for Effect 4 (`effect` / `effect/sql`).
 
 It keeps a SQL-first workflow, uses Postgres introspection to infer types, and emits Effect-native code built around `Schema` and `SqlSchema.*`.
 
@@ -17,6 +17,12 @@ It keeps a SQL-first workflow, uses Postgres introspection to infer types, and e
 
 ```bash
 npm install -D @effql/cli @effql/core
+```
+
+Generated code targets Effect 4, so your app also needs `effect@^4` and a SQL driver such as `@effect/sql-pg@^4`:
+
+```bash
+npm install effect @effect/sql-pg
 ```
 
 ```bash
@@ -136,18 +142,16 @@ Generated modules export:
 
 ```ts
 export const CreateUserResultSchema = Schema.Struct({
-  id: Schema.UUID,
+  id: Schema.String.check(Schema.isUUID()),
   email: Schema.String,
-  created_at: Schema.DateFromSelf,
+  created_at: Schema.Date,
 });
 
-export const createUser = SqlSchema.single({
+export const createUser = SqlSchema.findOne({
   Request: CreateUserParamsSchema,
   Result: CreateUserResultSchema,
   execute: (request) =>
-    Effect.flatMap(SqlClient.SqlClient, (sql) =>
-      sql.unsafe(createUserSql, [request.id, request.email]),
-    ),
+    SqlClient.SqlClient.use((sql) => sql.unsafe(createUserSql, [request.id, request.email])),
 });
 ```
 
@@ -171,7 +175,8 @@ What works today:
 - query annotations: `:one`, `:maybeOne`, `:many`, `:exec`
 - named params via `@param`
 - Postgres-backed type inference
-- generated `Schema` exports and `SqlSchema.single/findOne/findAll/void` wrappers
+- generated `Schema` exports and `SqlSchema.findOne/findOneOption/findAll/void` wrappers
+  (`:one` → `findOne`, which fails with `NoSuchElementError` on zero rows; `:maybeOne` → `findOneOption`, which returns an `Option`)
 - self-contained CRUD example with Docker Compose and an Effect HTTP API
 
 ## Known limitations

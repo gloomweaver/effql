@@ -10,9 +10,7 @@
     "start": "docker compose up -d --wait && node --experimental-strip-types ./src/server.ts"
   },
   "dependencies": {
-    "@effect/platform": "catalog:",
     "@effect/platform-node": "catalog:",
-    "@effect/sql": "catalog:",
     "@effect/sql-pg": "catalog:",
     "@effql/cli": "workspace:*",
     "@effql/core": "workspace:*",

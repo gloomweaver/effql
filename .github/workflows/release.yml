@@ -19,12 +19,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
-          node-version: "22"
+          node-version: "26"
           cache: true
           run-install: false
 
@@ -64,7 +64,7 @@ jobs:
         run: vp lint
 
       - name: Format check
-        run: vp fmt
+        run: vp fmt --check
 
       - name: Test
         run: vp test

@@ -1,12 +1,13 @@
+import { PgClient } from "@effect/sql-pg";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import {
   HttpApi,
   HttpApiBuilder,
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
-} from "@effect/platform";
-import { PgClient } from "@effect/sql-pg";
-import { Effect, Layer, Redacted, Schema } from "effect";
+} from "effect/http-api";
+import { SqlClient } from "effect/sql";
 import { randomUUID } from "node:crypto";
 import {
   CreateUserResultSchema,
@@ -19,7 +20,9 @@ import {
   updateUser,
 } from "../generated/index.ts";
 
-const UserIdParam = HttpApiSchema.param("id", Schema.UUID);
+const UserIdParams = {
+  id: Schema.String.check(Schema.isUUID()),
+};
 
 const CreateUserPayloadSchema = Schema.Struct({
   email: Schema.String,
@@ -29,53 +32,61 @@ const UpdateUserPayloadSchema = Schema.Struct({
   email: Schema.String,
 });
 
-export const UsersApi = HttpApi.make("effql-example").add(
-  HttpApiGroup.make("users")
-    .add(
-      HttpApiEndpoint.post("createUser", "/users")
-        .setPayload(CreateUserPayloadSchema)
-        .addSuccess(CreateUserResultSchema),
-    )
-    .add(HttpApiEndpoint.get("listUsers", "/users").addSuccess(Schema.Array(ListUsersResultSchema)))
-    .add(HttpApiEndpoint.get("getUser")`/users/${UserIdParam}`.addSuccess(GetUserResultSchema))
-    .add(
-      HttpApiEndpoint.put("updateUser")`/users/${UserIdParam}`
-        .setPayload(UpdateUserPayloadSchema)
-        .addSuccess(GetUserResultSchema),
-    )
-    .add(
-      HttpApiEndpoint.del("deleteUser")`/users/${UserIdParam}`.addSuccess(Schema.Void, {
-        status: 204,
-      }),
-    ),
-);
-
-export const UsersApiLive = HttpApiBuilder.api(UsersApi).pipe(
-  Layer.provide(
-    HttpApiBuilder.group(UsersApi, "users", (handlers) =>
-      handlers
-        .handle("createUser", ({ payload }) =>
-          Effect.orDie(
-            Effect.flatMap(Effect.sync(randomUUID), (id) =>
-              createUser({ id, email: payload.email }),
-            ),
-          ),
-        )
-        .handle("listUsers", () => Effect.orDie(listUsers({})))
-        .handle("getUser", ({ path: { id } }) => Effect.orDie(getUser({ id })))
-        .handle("updateUser", ({ path: { id }, payload }) =>
-          Effect.orDie(updateUser({ id, email: payload.email })),
-        )
-        .handle("deleteUser", ({ path: { id } }) =>
-          Effect.orDie(Effect.asVoid(deleteUser({ id }))),
-        ),
-    ),
-  ),
-  Layer.provide(
-    PgClient.layer({
-      url: Redacted.make(
-        process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54329/postgres",
-      ),
+export class UsersApi extends HttpApi.make("effql-example").add(
+  HttpApiGroup.make("users").add(
+    HttpApiEndpoint.post("createUser", "/users", {
+      payload: CreateUserPayloadSchema,
+      success: CreateUserResultSchema,
+    }),
+    HttpApiEndpoint.get("listUsers", "/users", {
+      success: Schema.Array(ListUsersResultSchema),
+    }),
+    HttpApiEndpoint.get("getUser", "/users/:id", {
+      params: UserIdParams,
+      success: GetUserResultSchema,
+    }),
+    HttpApiEndpoint.put("updateUser", "/users/:id", {
+      params: UserIdParams,
+      payload: UpdateUserPayloadSchema,
+      success: GetUserResultSchema,
+    }),
+    HttpApiEndpoint.delete("deleteUser", "/users/:id", {
+      params: UserIdParams,
+      success: HttpApiSchema.NoContent,
     }),
   ),
+) {}
+
+// Generated queries require `SqlClient`. Capture it once when the handlers are
+// built, so every request reuses the same connection pool.
+const UsersHandlers = HttpApiBuilder.group(
+  UsersApi,
+  "users",
+  Effect.fn(function* (handlers) {
+    const sql = yield* SqlClient.SqlClient;
+    const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+      effect.pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
+
+    return handlers.handleAll({
+      createUser: ({ payload }) =>
+        run(
+          Effect.flatMap(Effect.sync(randomUUID), (id) => createUser({ id, email: payload.email })),
+        ),
+      listUsers: () => run(listUsers({})),
+      getUser: ({ params: { id } }) => run(getUser({ id })),
+      updateUser: ({ params: { id }, payload }) => run(updateUser({ id, email: payload.email })),
+      deleteUser: ({ params: { id } }) => run(deleteUser({ id })),
+    });
+  }),
+);
+
+export const DatabaseLive = PgClient.layer({
+  url: Redacted.make(
+    process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54329/postgres",
+  ),
+});
+
+export const UsersApiLive = HttpApiBuilder.layer(UsersApi).pipe(
+  Layer.provide(UsersHandlers),
+  Layer.provide(DatabaseLive),
 );

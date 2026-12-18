@@ -5,29 +5,30 @@ packages:
   - tools/*
 
 catalog:
-  "@effect/platform": ^0.96.0
-  "@effect/platform-node": ^0.106.0
-  "@effect/sql": ^0.51.0
-  "@effect/sql-pg": ^0.52.1
-  "@types/node": ^24
-  "@types/pg": ^8.20.0
-  effect: ^3.21.0
-  jiti: ^2.6.1
-  pg: ^8.20.0
-  tinyglobby: ^0.2.16
-  typescript: ^5.9.3
-  vite: npm:@voidzero-dev/vite-plus-core@latest
-  vite-plus: latest
-  vitest: npm:@voidzero-dev/vite-plus-test@latest
+  "@effect/platform-node": ^4.2.1
+  "@effect/sql-pg": ^4.2.1
+  "@types/node": ^22.19.0
+  "@types/pg": ^8.23.1
+  effect: ^4.2.1
+  jiti: ^2.7.0
+  pg: ^8.23.1
+  tinyglobby: ^0.2.17
+  typescript: ^7.1.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vite-plus: 1.11.0
 
 catalogMode: prefer
+minimumReleaseAgeExclude:
+  - "@voidzero-dev/vite-plus-core@8.4.4000"
+  - "@voidzero-dev/vite-plus-darwin-arm64@1.11.1"
+  - "@voidzero-dev/vite-plus-darwin-x64@1.11.1"
+  - "@voidzero-dev/vite-plus-linux-arm64-gnu@1.11.1"
+  - "@voidzero-dev/vite-plus-linux-arm64-musl@1.11.1"
+  - "@voidzero-dev/vite-plus-linux-x64-gnu@1.11.1"
+  - "@voidzero-dev/vite-plus-linux-x64-musl@1.11.1"
+  - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.11.1"
+  - "@voidzero-dev/vite-plus-win32-x64-msvc@1.11.1"
+  - vite-plus@1.11.1
+  - ws@8.23.4
 overrides:
-  vite: "catalog:"
-  vitest: "catalog:"
-peerDependencyRules:
-  allowAny:
-    - vite
-    - vitest
-  allowedVersions:
-    vite: "*"
-    vitest: "*"
+  vite@*: "catalog:"

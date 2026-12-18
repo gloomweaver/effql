@@ -103,7 +103,7 @@ WHERE id = @id::uuid;
         nullable: false,
         pgType: "uuid",
         tsType: "string",
-        schema: "Schema.UUID",
+        schema: "Schema.String.check(Schema.isUUID())",
       },
       {
         name: "email",
@@ -131,7 +131,7 @@ WHERE id = @id::uuid;
         nullable: false,
         pgType: "timestamptz",
         tsType: "Date",
-        schema: "Schema.DateFromSelf",
+        schema: "Schema.Date",
       },
     ];
 
@@ -145,7 +145,7 @@ WHERE id = @id::uuid;
     const output = await readFile(result.outFile, "utf8");
     expect(output).toContain("export const CreateUserParamsSchema = Schema.Struct");
     expect(output).toContain("export const CreateUserResultSchema = Schema.Struct");
-    expect(output).toContain("export const createUser = SqlSchema.single");
+    expect(output).toContain("export const createUser = SqlSchema.findOne");
     expect(output).toContain(
       "sql.unsafe(createUserSql, [request.id, request.email, request.bio, request.tags])",
     );
@@ -154,14 +154,14 @@ WHERE id = @id::uuid;
       "export type GetUserParams = Schema.Schema.Type<typeof GetUserParamsSchema>;",
     );
     expect(output).toContain(
-      "export const GetUserResultSchema = Schema.Struct({\n  id: Schema.UUID,",
+      "export const GetUserResultSchema = Schema.Struct({\n  id: Schema.String.check(Schema.isUUID()),",
     );
     expect(output).toContain("bio: Schema.NullOr(Schema.String)");
     expect(output).toContain("tags: Schema.Array(Schema.String)");
-    expect(output).toContain("export const getUser = SqlSchema.single");
+    expect(output).toContain("export const getUser = SqlSchema.findOne");
     expect(output).toContain("sql.unsafe(getUserSql, [request.id])");
     expect(output).toContain("export const UpdateUserResultSchema = Schema.Struct");
-    expect(output).toContain("export const updateUser = SqlSchema.single");
+    expect(output).toContain("export const updateUser = SqlSchema.findOne");
     expect(output).toContain("sql.unsafe(updateUserSql, [request.email, request.bio, request.id])");
     expect(output).toContain("Query: GetUser");
     expect(output).toContain("Query: UpdateUser");
@@ -205,7 +205,7 @@ async function startPostgresFixture(): Promise<PostgresFixture | undefined> {
     "POSTGRES_DB=postgres",
     "-p",
     "127.0.0.1::5432",
-    "postgres:16-alpine",
+    "postgres:19-alpine",
   ]);
 
   try {
