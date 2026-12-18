@@ -28,9 +28,18 @@ pub fn analyze_queries(
         )
     })?;
 
+    analyze_queries_with(&mut client, config, queries)
+}
+
+/// Analyzes queries over an existing connection (for example a scratch database).
+pub fn analyze_queries_with(
+    client: &mut Client,
+    config: &ResolvedConfig,
+    queries: &[ParsedQuery],
+) -> Result<Vec<AnalyzedQuery>> {
     queries
         .iter()
-        .map(|query| analyze_query(&mut client, config, query))
+        .map(|query| analyze_query(client, config, query))
         .collect()
 }
 

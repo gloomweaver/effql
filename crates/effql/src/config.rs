@@ -18,6 +18,9 @@ struct UserConfig {
     db: UserDbConfig,
     queries: Vec<String>,
     out_dir: String,
+    /// Directory of `<id>_<name>.sql` migrations that define the schema.
+    #[serde(default)]
+    migrations: Option<String>,
     #[serde(default)]
     types: BTreeMap<String, UserTypeOverride>,
 }
@@ -26,6 +29,10 @@ struct UserConfig {
 #[serde(deny_unknown_fields)]
 struct UserDbConfig {
     url: String,
+    /// Server where effql may create a scratch database for migrations
+    /// (defaults to `url`). Needs the CREATEDB privilege.
+    #[serde(default)]
+    shadow_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +53,10 @@ pub struct ResolvedConfig {
     pub db_url: String,
     pub query_patterns: Vec<String>,
     pub out_dir: PathBuf,
+    /// Migrations directory, when the schema comes from migrations.
+    pub migrations_dir: Option<PathBuf>,
+    /// Server for the scratch database built from migrations.
+    pub shadow_url: String,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
 }
@@ -107,6 +118,12 @@ pub fn parse_config(
         );
     }
 
+    let shadow_url = match &user.db.shadow_url {
+        Some(url) => expand_env(url, env)
+            .with_context(|| format!("Invalid db.shadow_url in {}", config_file.display()))?,
+        None => db_url.clone(),
+    };
+
     if user.queries.is_empty() {
         bail!("queries must contain at least one glob pattern");
     }
@@ -123,6 +140,11 @@ pub fn parse_config(
 
     Ok(ResolvedConfig {
         out_dir: normalize(&root_dir.join(&user.out_dir)),
+        migrations_dir: user
+            .migrations
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| normalize(&root_dir.join(dir))),
+        shadow_url,
         root_dir,
         config_file,
         db_url,
@@ -232,6 +254,31 @@ schema = "Schema.String"
         assert_eq!(config.root_dir, PathBuf::from("/repo"));
         assert_eq!(config.out_dir, PathBuf::from("/repo/generated"));
         assert_eq!(config.types["citext"].schema, "Schema.String");
+        assert_eq!(config.migrations_dir, None);
+        assert_eq!(config.shadow_url, "postgres://env");
+    }
+
+    #[test]
+    fn parses_migrations_and_shadow_url() {
+        let config = parse_config(
+            Path::new("/repo/effql.toml"),
+            r#"
+queries = ["./sql/*.sql"]
+out_dir = "./generated"
+migrations = "./db/migrations"
+
+[db]
+url = "postgres://app"
+shadow_url = "${DATABASE_URL}"
+"#,
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            config.migrations_dir,
+            Some(PathBuf::from("/repo/db/migrations"))
+        );
+        assert_eq!(config.shadow_url, "postgres://env");
     }
 
     #[test]

@@ -221,7 +221,7 @@ WHERE id = @id;
         .get(0);
     assert_eq!(audit, 0);
 
-    let result = effql::generate(fixture.path(), None).unwrap();
+    let result = effql::generate(fixture.path(), None, None).unwrap();
     assert_eq!(result.query_count, 5);
     let output = std::fs::read_to_string(&result.out_file).unwrap();
     assert!(output.contains("export const createUser = SqlSchema.findOne"));
@@ -233,13 +233,13 @@ WHERE id = @id;
     assert!(output.contains("export const deleteUser = SqlSchema.void"));
 
     assert!(matches!(
-        effql::check(fixture.path(), None).unwrap(),
+        effql::check(fixture.path(), None, None).unwrap(),
         effql::CheckOutcome::UpToDate(_)
     ));
     std::fs::write(&result.out_file, "stale").unwrap();
     assert!(matches!(
-        effql::check(fixture.path(), None).unwrap(),
-        effql::CheckOutcome::Stale(_)
+        effql::check(fixture.path(), None, None).unwrap(),
+        effql::CheckOutcome::Stale { .. }
     ));
 }
 
@@ -280,4 +280,126 @@ DELETE FROM users WHERE id = @id;
         error.contains("DeleteUser is :one but returns no columns"),
         "{error}"
     );
+}
+
+/// A project whose schema comes from `migrations/` instead of a live database.
+fn migrations_project(admin_url: &str, migrations: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    // db.url points at a database that does not exist: with migrations the
+    // schema comes from a scratch database created on shadow_url's server.
+    std::fs::write(
+        dir.path().join("effql.toml"),
+        format!(
+            "queries = [\"./sql/*.sql\"]\nout_dir = \"./generated\"\nmigrations = \"./migrations\"\n\n[db]\nurl = \"postgres://nobody@127.0.0.1:1/none\"\nshadow_url = \"{admin_url}\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("sql")).unwrap();
+    std::fs::write(
+        dir.path().join("sql/queries.sql"),
+        "-- name: GetUser :maybeOne\nSELECT id, email FROM users WHERE id = @id;\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("migrations")).unwrap();
+    for (name, sql) in migrations {
+        std::fs::write(dir.path().join("migrations").join(name), sql).unwrap();
+    }
+    dir
+}
+
+/// Serializes the migration tests so the scratch-database leak count is exact.
+static SHADOW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn shadow_databases(admin_url: &str) -> i64 {
+    let mut client = postgres::Client::connect(admin_url, postgres::NoTls).unwrap();
+    client
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM pg_database WHERE datname LIKE 'effql_shadow_{}_%'",
+                std::process::id()
+            ),
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn check_detects_schema_drift_from_migrations() {
+    let Ok(admin_url) = std::env::var("EFFQL_TEST_DATABASE_URL") else {
+        eprintln!("skipped: set EFFQL_TEST_DATABASE_URL to run Postgres integration tests");
+        return;
+    };
+    let _guard = SHADOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = migrations_project(
+        &admin_url,
+        &[
+            (
+                "0001_create_users.sql",
+                "CREATE TABLE users (id uuid PRIMARY KEY, email text);",
+            ),
+            (
+                "0002_email_not_null.sql",
+                "ALTER TABLE users ALTER COLUMN email SET NOT NULL;",
+            ),
+        ],
+    );
+
+    let result = effql::generate(dir.path(), None, None).unwrap();
+    assert_eq!(result.source, effql::SchemaSource::Migrations);
+    assert_eq!(result.migration_count, 2);
+    let output = std::fs::read_to_string(&result.out_file).unwrap();
+    assert!(output.contains("email: Schema.String"), "{output}");
+    assert!(matches!(
+        effql::check(dir.path(), None, None).unwrap(),
+        effql::CheckOutcome::UpToDate(_)
+    ));
+
+    // Someone adds a migration that changes the table but does not regenerate.
+    std::fs::write(
+        dir.path().join("migrations/0003_email_nullable.sql"),
+        "ALTER TABLE users ALTER COLUMN email DROP NOT NULL;",
+    )
+    .unwrap();
+    match effql::check(dir.path(), None, None).unwrap() {
+        effql::CheckOutcome::Stale { diff, .. } => {
+            assert!(diff.contains("-  email: Schema.String"), "{diff}");
+            assert!(
+                diff.contains("+  email: Schema.NullOr(Schema.String)"),
+                "{diff}"
+            );
+        }
+        effql::CheckOutcome::UpToDate(_) => panic!("drift was not detected"),
+    }
+
+    // A migration that drops a queried column fails analysis outright.
+    std::fs::write(
+        dir.path().join("migrations/0004_drop_email.sql"),
+        "ALTER TABLE users DROP COLUMN email;",
+    )
+    .unwrap();
+    let error = format!("{:#}", effql::check(dir.path(), None, None).err().unwrap());
+    assert!(error.contains("schema built from migrations"), "{error}");
+    assert!(error.contains("GetUser"), "{error}");
+
+    assert_eq!(shadow_databases(&admin_url), 0, "scratch databases leaked");
+}
+
+#[test]
+fn reports_the_failing_migration() {
+    let Ok(admin_url) = std::env::var("EFFQL_TEST_DATABASE_URL") else {
+        return;
+    };
+    let _guard = SHADOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = migrations_project(
+        &admin_url,
+        &[(
+            "0001_create_users.sql",
+            "CREATE TABLE users (id uuid PRIMARY KEY, email text);\nSELECT * FROM userz;",
+        )],
+    );
+    let error = format!("{:#}", effql::check(dir.path(), None, None).err().unwrap());
+    assert!(error.contains("0001_create_users.sql failed"), "{error}");
+    assert!(error.contains("line 2"), "{error}");
+    assert_eq!(shadow_databases(&admin_url), 0, "scratch databases leaked");
 }

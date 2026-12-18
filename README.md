@@ -28,6 +28,7 @@ npm install effect @effect/sql-pg
 npx effql init                      # writes effql.toml and sql/queries.sql
 npx effql generate                  # analyzes queries and writes generated/index.ts
 npx effql check                     # exits 1 if generated/index.ts is out of date (for CI)
+npx effql check --from database     # check against db.url even when migrations are configured
 npx effql generate --config ./db/effql.toml
 ```
 
@@ -41,10 +42,14 @@ One-off without installing: `npx @effql/cli generate` or `pnpm dlx @effql/cli ge
 dialect = "postgres"
 queries = ["./sql/**/*.sql"] # globs, relative to the config file
 out_dir = "./generated"
+# Optional: build the schema from <id>_<name>.sql migrations (see "Schema drift in CI").
+# migrations = "./migrations"
 
 [db]
 # ${VAR} and ${VAR:-default} read environment variables.
 url = "${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/postgres}"
+# Optional: server for the scratch database built from `migrations` (default: url).
+# shadow_url = "${SHADOW_DATABASE_URL}"
 
 # Optional: override the generated type for a Postgres type name.
 [types.citext]
@@ -95,6 +100,46 @@ export const createUser = SqlSchema.findOne({
 ```
 
 `effql check` compares byte for byte, so exclude the output directory from your formatter.
+
+## Schema drift in CI
+
+Set `migrations` to a directory of plain SQL migrations named like the Effect `Migrator` expects, `<id>_<name>.sql` (for example `0001_create_users.sql`). `effql generate` and `effql check` then build the schema from those files instead of trusting whatever is in `db.url`:
+
+1. create an empty scratch database `effql_shadow_*` on the `db.shadow_url` server (default `db.url`), so the role needs `CREATEDB`;
+2. run every migration in id order (each file is one batch and may hold several statements);
+3. analyze the queries against it, then drop the scratch database.
+
+`effql check` fails when a migration changed a table without the queries being regenerated. It prints a diff of the generated module, for example a column that became nullable:
+
+```diff
+ export const GetUserResultSchema = Schema.Struct({
+   id: Schema.String.check(Schema.isGUID()),
+-  email: Schema.String,
++  email: Schema.NullOr(Schema.String),
+ });
+```
+
+A migration that removes something a query uses (a dropped column or table) fails with the query's file, line and the Postgres error. A broken migration fails with its file name. On GitHub Actions the failure is also reported as an annotation on the generated file.
+
+Pass `--from database` to analyze against `db.url` instead, for example to check generated code against a staging database. Without `migrations` in the config, `db.url` is always used.
+
+```yaml
+jobs:
+  effql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 1s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: npx effql check
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+```
 
 ## Example project
 
