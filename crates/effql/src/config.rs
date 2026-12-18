@@ -27,6 +27,28 @@ struct UserConfig {
     migrations: Option<String>,
     #[serde(default)]
     types: BTreeMap<String, UserTypeOverride>,
+    #[serde(default)]
+    shadow: UserShadowConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserShadowConfig {
+    /// `postgres` or `pglite` (default: postgres when db.shadow_url or db.url is set).
+    #[serde(default)]
+    engine: Option<String>,
+    /// PGlite extensions to load, by CREATE EXTENSION name (for example "vector").
+    #[serde(default)]
+    extensions: Vec<String>,
+}
+
+/// Where the scratch database for migrations runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowEngine {
+    /// A temporary database on the `db.shadow_url` (or `db.url`) server.
+    Postgres,
+    /// An in-memory PGlite started through Node.
+    Pglite,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -66,6 +88,9 @@ pub struct ResolvedConfig {
     shadow_url: Setting,
     /// Offline query cache directory (default `.effql` next to the config).
     pub cache_dir: PathBuf,
+    pub shadow_engine: ShadowEngine,
+    /// PGlite extensions to load for the shadow database.
+    pub shadow_extensions: Vec<String>,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
 }
@@ -178,6 +203,17 @@ pub fn parse_config(
         None => db_url.clone(),
     };
 
+    let shadow_engine = match user.shadow.engine.as_deref() {
+        Some("postgres") => ShadowEngine::Postgres,
+        Some("pglite") => ShadowEngine::Pglite,
+        Some(other) => bail!(
+            "Unknown shadow.engine \"{other}\" in {}: expected \"postgres\" or \"pglite\"",
+            config_file.display()
+        ),
+        None if matches!(shadow_url, Setting::Set(_)) => ShadowEngine::Postgres,
+        None => ShadowEngine::Pglite,
+    };
+
     if user.queries.is_empty() {
         bail!("queries must contain at least one glob pattern");
     }
@@ -199,6 +235,8 @@ pub fn parse_config(
             .filter(|dir| !dir.is_empty())
             .map(|dir| normalize(&root_dir.join(dir))),
         shadow_url,
+        shadow_engine,
+        shadow_extensions: user.shadow.extensions,
         cache_dir: normalize(&root_dir.join(user.cache_dir.as_deref().unwrap_or(".effql"))),
         root_dir,
         config_file,
@@ -370,6 +408,29 @@ shadow_url = "${DATABASE_URL}"
             Some(PathBuf::from("/repo/db/migrations"))
         );
         assert_eq!(config.shadow_url().unwrap(), "postgres://env");
+    }
+
+    #[test]
+    fn picks_the_shadow_engine() {
+        let parse = |extra: &str| {
+            parse_config(
+                Path::new("/repo/effql.toml"),
+                &format!("queries = [\"q.sql\"]\nout_dir = \"o\"\nmigrations = \"m\"\n{extra}"),
+                &env,
+            )
+        };
+        assert_eq!(parse("").unwrap().shadow_engine, ShadowEngine::Pglite);
+        assert_eq!(
+            parse("[db]\nurl = \"postgres://x\"\n")
+                .unwrap()
+                .shadow_engine,
+            ShadowEngine::Postgres
+        );
+        let config = parse("[db]\nurl = \"postgres://x\"\n[shadow]\nengine = \"pglite\"\nextensions = [\"vector\"]\n")
+            .unwrap();
+        assert_eq!(config.shadow_engine, ShadowEngine::Pglite);
+        assert_eq!(config.shadow_extensions, ["vector"]);
+        assert!(parse("[shadow]\nengine = \"sqlite\"\n").is_err());
     }
 
     #[test]

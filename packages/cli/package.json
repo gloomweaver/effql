@@ -30,6 +30,22 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
+  "devDependencies": {
+    "@electric-sql/pglite": "catalog:",
+    "@electric-sql/pglite-socket": "catalog:"
+  },
+  "peerDependencies": {
+    "@electric-sql/pglite": ">=0.5",
+    "@electric-sql/pglite-socket": ">=0.2"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    },
+    "@electric-sql/pglite-socket": {
+      "optional": true
+    }
+  },
   "engines": {
     "node": ">=18"
   }

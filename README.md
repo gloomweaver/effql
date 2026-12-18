@@ -163,6 +163,28 @@ Set `migrations` to a directory of plain SQL migrations named like the Effect `M
 
 A migration that removes something a query uses (a dropped column or table) fails with the query's file, line and the Postgres error. A broken migration fails with its file name. On GitHub Actions the failure is also reported as an annotation on the generated file.
 
+### Without a Postgres server: PGlite
+
+When the config has `migrations` but no `db.url` / `db.shadow_url`, or sets `[shadow] engine = "pglite"`, effql builds the schema in an in-memory [PGlite](https://pglite.dev) instead of a scratch database on a server. Local development and CI then need no running Postgres:
+
+```bash
+npm install -D @effql/cli @electric-sql/pglite @electric-sql/pglite-socket
+```
+
+```toml
+queries = ["./sql/*.sql"]
+out_dir = "./generated"
+migrations = "./migrations"
+
+[shadow]
+engine = "pglite" # default when no db.url is set
+extensions = ["vector"] # PGlite extensions your migrations CREATE
+```
+
+PGlite is Postgres compiled to WebAssembly, so it runs in Node: the `effql` npm launcher starts a small helper that serves PGlite over the Postgres wire protocol on a local port, and the native binary connects to it as to any server. Extensions load from `@electric-sql/pglite/contrib/<name>` or the `@electric-sql/pglite-<name>` package (`vector` is `@electric-sql/pglite-pgvector`).
+
+Limits: PGlite ships a fixed set of extensions (no PostGIS), and tracks one Postgres major version that can differ from production. If a migration needs something PGlite lacks, set `db.shadow_url` (or `engine = "postgres"`) and use a real server, or generate from the offline cache.
+
 Pass `--from database` to analyze against `db.url` instead, for example to check generated code against a staging database. Without `migrations` in the config, `db.url` is always used.
 
 ```yaml
@@ -247,7 +269,6 @@ This is an early **Postgres-only** release.
 
 Known limitations:
 
-- generation requires a live database connection
 - nullability does not follow `WHERE` filters, subqueries in `FROM` or CTEs; use `AS "col!"` there
 - output is a single generated module per config
 

@@ -62,7 +62,17 @@ try {
   process.exit(1);
 }
 
-const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit" });
+const result = spawnSync(binary, process.argv.slice(2), {
+  stdio: "inherit",
+  env: {
+    ...process.env,
+    // The PGlite shadow database runs in Node through this helper.
+    EFFQL_NODE: process.env.EFFQL_NODE ?? process.execPath,
+    EFFQL_PGLITE_HELPER:
+      process.env.EFFQL_PGLITE_HELPER ??
+      join(dirname(fileURLToPath(import.meta.url)), "pglite-server.mjs"),
+  },
+});
 
 if (result.error) {
   console.error(`effql: failed to run ${binary}: ${result.error.message}`);

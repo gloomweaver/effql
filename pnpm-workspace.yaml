@@ -8,6 +8,8 @@ catalog:
   "@effect/platform-node": ^4.2.1
   "@effect/sql-pg": ^4.2.1
   "@effect/sql-pglite": ^4.2.1
+  "@electric-sql/pglite": 0.6.3
+  "@electric-sql/pglite-socket": 0.3.4
   "@types/node": ^22.19.0
   effect: ^4.2.1
   typescript: ^7.1.2

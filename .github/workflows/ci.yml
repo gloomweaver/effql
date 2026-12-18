@@ -149,6 +149,11 @@ jobs:
       - name: Lint, format and type check
         run: vp check
 
+      - name: PGlite shadow database
+        run: cargo test --locked --test pglite
+        env:
+          EFFQL_TEST_PGLITE: "1"
+
       - name: Example smoke test
         run: vp run example:smoke
 

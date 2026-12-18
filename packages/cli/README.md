@@ -21,7 +21,10 @@ Installing with `--omit=optional` / `--no-optional` skips the binary; reinstall 
 npx effql init       # writes effql.toml and sql/queries.sql
 npx effql generate   # writes generated/index.ts
 npx effql check      # fails if the generated module is out of date
+npx effql prepare    # writes the offline query cache (.effql/)
 npx effql --help
 ```
+
+To build the schema from migrations without a Postgres server, also install the optional peers `@electric-sql/pglite` and `@electric-sql/pglite-socket`; the launcher runs them in Node for the native binary.
 
 See the [main README](https://github.com/gloomweaver/effql#readme) for config and the end-to-end example.

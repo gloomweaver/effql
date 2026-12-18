@@ -8,6 +8,7 @@ pub mod describe;
 pub mod generator;
 pub mod init;
 pub mod migrations;
+pub mod pglite;
 pub mod query;
 pub mod sqlinfo;
 pub mod types;
@@ -132,12 +133,22 @@ fn describe_from_migrations(
         );
     };
     let migrations = migrations::load_migrations(dir)?;
-    let shadow = migrations::ShadowDatabase::create(config.shadow_url()?)?;
-    let mut client = shadow.connect()?;
-    migrations::apply_migrations(&mut client, &migrations)?;
-    let described = describe::describe_queries(&mut client, queries).with_context(
-        || "Queries do not match the schema built from migrations; fix the query or the migration",
-    )?;
+    let describe = |client: &mut postgres::Client| -> Result<Vec<Described>> {
+        migrations::apply_migrations(client, &migrations)?;
+        describe::describe_queries(client, queries).with_context(|| {
+            "Queries do not match the schema built from migrations; fix the query or the migration"
+        })
+    };
+    let described = match config.shadow_engine {
+        config::ShadowEngine::Postgres => {
+            let shadow = migrations::ShadowDatabase::create(config.shadow_url()?)?;
+            describe(&mut shadow.connect()?)?
+        }
+        config::ShadowEngine::Pglite => {
+            let server = pglite::PgliteServer::start(&config.root_dir, &config.shadow_extensions)?;
+            describe(&mut server.connect()?)?
+        }
+    };
     Ok((described, migrations.len()))
 }
 
