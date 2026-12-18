@@ -45,3 +45,12 @@ curl -sf http://127.0.0.1:3000/users/11111111-1111-1111-1111-111111111111 >/dev/
 curl -sf -X POST http://127.0.0.1:3000/users \
   -H 'content-type: application/json' \
   -d '{"email":"smoke@example.com"}' >/dev/null
+
+# users.email is UNIQUE: the typed constraint error becomes a 409.
+status="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/users \
+  -H 'content-type: application/json' \
+  -d '{"email":"smoke@example.com"}')"
+if [[ "$status" != "409" ]]; then
+  echo "expected 409 for a duplicate email, got $status" >&2
+  exit 1
+fi

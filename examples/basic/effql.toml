@@ -1,6 +1,10 @@
 dialect = "postgres"
 queries = ["./sql/*.sql"]
 out_dir = "./generated"
+# users.id becomes UserId; see the README "Branded types" section.
+brands = ["keys"]
+# Typed errors such as UsersEmailKeyViolation for constraint violations.
+constraint_errors = true
 
 [db]
 url = "${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:54329/postgres}"

@@ -397,17 +397,17 @@ See [packages/migrator](packages/migrator/README.md) for naming rules and what r
 
 ## Status
 
-This is an early **Postgres-only** release.
+Postgres only. Everything in this README is covered by tests against a real Postgres (and PGlite), including a round trip through `@effect/sql-pg` for every mapped type.
 
-- Query annotations: `:one`, `:maybeOne`, `:many`, `:exec`
-- Named params via `@param`, types inferred by Postgres
-- Enums become `Schema.Literals`, arrays `Schema.Array`, domains map to their base type
-- Analysis uses `Parse`/`Describe` only, so triggers, sequences and locks are untouched and `:exec` queries are validated
+- Full config reference: [docs/configuration.md](docs/configuration.md)
+- Coming from 0.1 (TypeScript core, Effect 3): [docs/migrating-from-0.1.md](docs/migrating-from-0.1.md)
+- What changed: [CHANGELOG.md](CHANGELOG.md)
 
 Known limitations:
 
-- nullability does not follow `WHERE` filters, subqueries in `FROM` or CTEs; use `AS "col!"` there
-- output is a single generated module per config
+- nullability does not follow `WHERE` filters (`WHERE x IS NOT NULL` still types `x` as nullable) or subqueries in `FROM`; use `AS "col!"` there
+- constraint errors cover the written table and the foreign keys that point at it, not violations raised by triggers or deferred constraints at commit
+- `--check-plans` reports sequential scans only; it does not judge join order or row estimates
 
 ## Repository layout
 

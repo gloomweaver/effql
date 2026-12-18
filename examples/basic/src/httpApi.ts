@@ -4,6 +4,7 @@ import {
   HttpApi,
   HttpApiBuilder,
   HttpApiEndpoint,
+  HttpApiError,
   HttpApiGroup,
   HttpApiSchema,
 } from "effect/http-api";
@@ -13,6 +14,8 @@ import {
   CreateUserResultSchema,
   GetUserResultSchema,
   ListUsersResultSchema,
+  UserId,
+  UsersEmailKeyViolation,
   createUser,
   deleteUser,
   getUser,
@@ -20,9 +23,12 @@ import {
   updateUser,
 } from "../generated/index.ts";
 
+// The generated brand: a path id decodes straight into a UserId.
 const UserIdParams = {
-  id: Schema.String.check(Schema.isGUID()),
+  id: UserId,
 };
+
+const newUserId = Effect.sync(() => Schema.decodeSync(UserId)(randomUUID()));
 
 const CreateUserPayloadSchema = Schema.Struct({
   email: Schema.String,
@@ -37,6 +43,7 @@ export class UsersApi extends HttpApi.make("effql-example").add(
     HttpApiEndpoint.post("createUser", "/users", {
       payload: CreateUserPayloadSchema,
       success: CreateUserResultSchema,
+      error: HttpApiError.Conflict,
     }),
     HttpApiEndpoint.get("listUsers", "/users", {
       success: Schema.Array(ListUsersResultSchema),
@@ -49,6 +56,7 @@ export class UsersApi extends HttpApi.make("effql-example").add(
       params: UserIdParams,
       payload: UpdateUserPayloadSchema,
       success: GetUserResultSchema,
+      error: HttpApiError.Conflict,
     }),
     HttpApiEndpoint.delete("deleteUser", "/users/:id", {
       params: UserIdParams,
@@ -66,15 +74,28 @@ const UsersHandlers = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
       effect.pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
+    // users.email is UNIQUE: with constraint_errors the generated query fails
+    // with a typed UsersEmailKeyViolation, which becomes a 409. Any other
+    // failure is a defect.
+    const conflictOnTakenEmail = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+      effect.pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.catch((error) =>
+          error instanceof UsersEmailKeyViolation
+            ? Effect.fail(new HttpApiError.Conflict())
+            : Effect.die(error),
+        ),
+      );
 
     return handlers.handleAll({
       createUser: ({ payload }) =>
-        run(
-          Effect.flatMap(Effect.sync(randomUUID), (id) => createUser({ id, email: payload.email })),
+        conflictOnTakenEmail(
+          Effect.flatMap(newUserId, (id) => createUser({ id, email: payload.email })),
         ),
       listUsers: () => run(listUsers({})),
       getUser: ({ params: { id } }) => run(getUser({ id })),
-      updateUser: ({ params: { id }, payload }) => run(updateUser({ id, email: payload.email })),
+      updateUser: ({ params: { id }, payload }) =>
+        conflictOnTakenEmail(updateUser({ id, email: payload.email })),
       deleteUser: ({ params: { id } }) => run(deleteUser({ id })),
     });
   }),

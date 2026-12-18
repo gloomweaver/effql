@@ -3,6 +3,8 @@
 //   node scripts/prepare-npm.mjs check [tag]       verify Cargo, @effql/cli, @effql/testing, @effql/migrator and platform versions (and the tag) match
 //   node scripts/prepare-npm.mjs stage <artifacts> copy built binaries into npm/cli-*/bin and
 //                                                  add optionalDependencies to @effql/cli
+//   node scripts/prepare-npm.mjs version <x.y.z>   set that version everywhere `check` looks,
+//                                                  and in Cargo.lock
 //
 // <artifacts> holds one directory per platform key (e.g. artifacts/linux-x64/effql).
 import {
@@ -76,12 +78,45 @@ function stage(artifactsDir) {
   console.log(`Staged ${Object.keys(targets).length} binaries`);
 }
 
+function setVersion(version) {
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+    console.error(`Not a version: ${version}`);
+    process.exit(1);
+  }
+  const replaceIn = (file, pattern, replacement) => {
+    const path = join(root, file);
+    const before = readFileSync(path, "utf8");
+    const after = before.replace(pattern, replacement);
+    if (after === before && !before.includes(replacement)) {
+      console.error(`Could not find the version in ${file}`);
+      process.exit(1);
+    }
+    writeFileSync(path, after);
+  };
+  replaceIn("Cargo.toml", /(\[workspace\.package\][^[]*?\nversion = ")[^"]+(")/, `$1${version}$2`);
+  replaceIn("Cargo.lock", /(\nname = "effql"\nversion = ")[^"]+(")/, `$1${version}$2`);
+  const packages = [
+    "packages/cli",
+    "packages/testing",
+    "packages/migrator",
+    ...Object.keys(targets).map((key) => `npm/cli-${key}`),
+  ];
+  for (const dir of packages) {
+    const pkg = readJson(`${dir}/package.json`);
+    pkg.version = version;
+    writeJson(`${dir}/package.json`, pkg);
+  }
+  console.log(`Set ${version} in Cargo.toml, Cargo.lock and ${packages.length} packages`);
+}
+
 const [command, arg] = process.argv.slice(2);
 if (command === "check") {
   check(arg);
 } else if (command === "stage" && arg !== undefined) {
   stage(arg);
+} else if (command === "version" && arg !== undefined) {
+  setVersion(arg);
 } else {
-  console.error("Usage: prepare-npm.mjs check [tag] | stage <artifacts-dir>");
+  console.error("Usage: prepare-npm.mjs check [tag] | stage <artifacts-dir> | version <x.y.z>");
   process.exit(1);
 }

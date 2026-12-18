@@ -5,9 +5,9 @@ Self-contained example for `effql`.
 ## What it contains
 
 - Docker Compose Postgres database
-- `migrations/0001_create_users.sql` and `0002_seed_users.sql`, applied with `PgMigrator` and `@effql/migrator` (`src/migrations.ts`)
+- `migrations/0001_create_users.sql`, `0002_seed_users.sql` and `0003_unique_email.sql`, applied with `PgMigrator` and `@effql/migrator` (`src/migrations.ts`)
 - SQL CRUD queries in `sql/queries.sql`
-- committed generated output in `generated/index.ts`
+- committed generated output in `generated/index.ts`, with a `UserId` brand (`brands = ["keys"]`) and a typed `UsersEmailKeyViolation` (`constraint_errors = true`)
 - Effect `HttpApi` in `src/httpApi.ts`
 - runnable Node server in `src/server.ts`
 
@@ -19,7 +19,7 @@ pnpm run generate
 pnpm run start
 ```
 
-Add a schema change as the next numbered file (for example `migrations/0003_add_bio.sql`) and run `pnpm run db:migrate`. Applied files are recorded in `effect_sql_migrations` and are not run again.
+Add a schema change as the next numbered file (for example `migrations/0004_add_bio.sql`) and run `pnpm run db:migrate`. Applied files are recorded in `effect_sql_migrations` and are not run again.
 
 Reset the database volume:
 
@@ -30,10 +30,10 @@ pnpm run db:start
 
 ## API
 
-- `POST /users`
+- `POST /users` (409 when the email is taken)
 - `GET /users`
-- `GET /users/:id`
-- `PUT /users/:id`
+- `GET /users/:id` (400 when the id is not a UUID)
+- `PUT /users/:id` (409 when the email is taken)
 - `DELETE /users/:id`
 
 ## Sample requests
