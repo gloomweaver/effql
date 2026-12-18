@@ -32,8 +32,11 @@ npx effql check --from database     # check against db.url even when migrations 
 npx effql check --check-plans       # also fails on sequential scans no index can avoid
 npx effql prepare                   # writes the offline query cache .effql/ (commit it)
 npx effql generate --offline        # generates from .effql/ without a database
+npx effql generate --watch          # regenerates on every change to the config, queries or migrations
 npx effql generate --config ./db/effql.toml
 ```
+
+`--watch` keeps running: it regenerates whenever the config, a query file (new files matching the globs included), a migration or the offline cache changes, prints errors without exiting, and works with `--from`, `--offline` and `--check-plans`.
 
 One-off without installing: `npx @effql/cli generate` or `pnpm dlx @effql/cli generate`.
 

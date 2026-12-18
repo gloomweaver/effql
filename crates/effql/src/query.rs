@@ -13,6 +13,18 @@ use crate::config::ResolvedConfig;
 use crate::types::{NullabilityOverride, ParsedParameter, ParsedQuery, QueryMode};
 
 pub fn load_queries(config: &ResolvedConfig) -> Result<Vec<ParsedQuery>> {
+    let mut queries = Vec::new();
+    for file in query_files(config)? {
+        let contents = std::fs::read_to_string(&file)
+            .with_context(|| format!("Could not read {}", file.display()))?;
+        queries.extend(parse_sql_file(&file, &contents)?);
+    }
+    check_unique_names(&queries)?;
+    Ok(queries)
+}
+
+/// The `.sql` files the `queries` globs match, sorted.
+pub fn query_files(config: &ResolvedConfig) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
 
     for pattern in &config.query_patterns {
@@ -30,16 +42,7 @@ pub fn load_queries(config: &ResolvedConfig) -> Result<Vec<ParsedQuery>> {
 
     files.sort();
     files.dedup();
-
-    let mut queries = Vec::new();
-    for file in files {
-        let contents = std::fs::read_to_string(&file)
-            .with_context(|| format!("Could not read {}", file.display()))?;
-        queries.extend(parse_sql_file(&file, &contents)?);
-    }
-
-    check_unique_names(&queries)?;
-    Ok(queries)
+    Ok(files)
 }
 
 fn check_unique_names(queries: &[ParsedQuery]) -> Result<()> {

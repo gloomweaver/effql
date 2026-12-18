@@ -27,6 +27,10 @@ enum Command {
         config: Option<PathBuf>,
         #[command(flatten)]
         source: SourceArgs,
+        /// Keep running and regenerate when the config, a query file, a
+        /// migration or the offline cache changes
+        #[arg(short, long)]
+        watch: bool,
     },
     /// Describe every query and write the offline cache (.effql/) for --offline
     ///
@@ -150,6 +154,46 @@ fn describe_source(source: SchemaSource, migration_count: usize) -> String {
     }
 }
 
+fn generate_once(
+    cwd: &std::path::Path,
+    config: Option<&std::path::Path>,
+    source: &SourceArgs,
+) -> anyhow::Result<()> {
+    let result = effql::generate(cwd, config, source.options())?;
+    report_plans(cwd, &result.plan_warnings);
+    println!(
+        "Generated {} queries to {} (schema from {})",
+        result.query_count,
+        result.out_file.display(),
+        describe_source(result.source, result.migration_count)
+    );
+    Ok(())
+}
+
+/// Regenerates on every change; errors are printed and the watch goes on.
+fn watch_and_generate(
+    cwd: &std::path::Path,
+    config: Option<&std::path::Path>,
+    source: &SourceArgs,
+) -> anyhow::Result<ExitCode> {
+    use std::io::Write;
+    let mut state = effql::watch::fingerprint(&effql::watch::inputs(cwd, config));
+    loop {
+        if let Err(error) = generate_once(cwd, config, source) {
+            eprintln!("effql: {error:#}");
+        }
+        let watched = state.iter().filter(|(_, meta)| meta.is_some()).count();
+        println!("Watching {watched} files for changes (Ctrl+C to stop)");
+        std::io::stdout().flush()?;
+        state = effql::watch::wait_for_change(
+            cwd,
+            config,
+            &state,
+            std::time::Duration::from_millis(300),
+        );
+    }
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -175,15 +219,15 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("  2. Edit ./sql/queries.sql");
             println!("  3. Run effql generate");
         }
-        Command::Generate { config, source } => {
-            let result = effql::generate(&cwd, config.as_deref(), source.options())?;
-            report_plans(&cwd, &result.plan_warnings);
-            println!(
-                "Generated {} queries to {} (schema from {})",
-                result.query_count,
-                result.out_file.display(),
-                describe_source(result.source, result.migration_count)
-            );
+        Command::Generate {
+            config,
+            source,
+            watch,
+        } => {
+            if watch {
+                return watch_and_generate(&cwd, config.as_deref(), &source);
+            }
+            generate_once(&cwd, config.as_deref(), &source)?;
         }
         Command::Prepare { config, from } => {
             let result = effql::prepare(&cwd, config.as_deref(), from.map(SourceArg::source))?;

@@ -14,6 +14,7 @@ pub mod plans;
 pub mod query;
 pub mod sqlinfo;
 pub mod types;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 

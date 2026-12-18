@@ -894,3 +894,69 @@ fn per_file_layout_writes_one_module_per_sql_file() {
     left.sort();
     assert_eq!(left, ["index.ts"]);
 }
+
+#[test]
+fn watch_regenerates_when_a_query_changes() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let Some(fixture) = Fixture::new(
+        BLOG,
+        "-- name: GetUser :one\nSELECT id FROM users WHERE id = @id;\n",
+    ) else {
+        return;
+    };
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_effql"))
+        .args(["generate", "--watch"])
+        .current_dir(fixture.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let tx2 = tx.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx2.send(line);
+        }
+    });
+    let wait_for = |needle: &str| {
+        let mut seen = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(line) if line.contains(needle) => return line,
+                Ok(line) => seen.push(line),
+                Err(_) => panic!("no line containing {needle:?}; got {seen:#?}"),
+            }
+        }
+    };
+
+    wait_for("Generated 1 queries");
+    wait_for("Watching");
+    let queries = fixture.path().join("sql/queries.sql");
+    std::fs::write(
+        &queries,
+        "-- name: GetUser :one\nSELECT id, email FROM users WHERE id = @id;\n\n-- name: ListUsers :many\nSELECT id FROM users;\n",
+    )
+    .unwrap();
+    wait_for("Generated 2 queries");
+    // A broken query is reported and the watch keeps going.
+    std::fs::write(&queries, "-- name: Broken :one\nSELECT nope FROM users;\n").unwrap();
+    wait_for("Broken");
+    wait_for("Watching");
+    std::fs::write(&queries, "-- name: GetUser :one\nSELECT 1 AS one;\n").unwrap();
+    wait_for("Generated 1 queries");
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let module = std::fs::read_to_string(fixture.path().join("generated/index.ts")).unwrap();
+    assert!(module.contains("one: Schema.Number"), "{module}");
+}
