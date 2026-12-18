@@ -23,10 +23,11 @@ cd "$ROOT_DIR"
 PNPM=(corepack pnpm)
 
 if [[ "${EFFQL_SKIP_BUILD:-0}" != "1" ]]; then
-  "${PNPM[@]}" exec vp run -r build
+  cargo build --release --locked
 fi
 
-"${PNPM[@]}" --dir "$EXAMPLE_DIR" run generate
+# The committed generated module must match what the Rust binary produces.
+"${PNPM[@]}" --dir "$EXAMPLE_DIR" run check
 
 cd "$EXAMPLE_DIR"
 node --experimental-strip-types ./src/server.ts >"$SERVER_LOG" 2>&1 &

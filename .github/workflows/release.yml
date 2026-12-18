@@ -6,10 +6,87 @@ on:
       - published
   workflow_dispatch:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify release tag matches package versions
+        run: node scripts/prepare-npm.mjs check ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+
+  build:
+    needs: verify
+    name: build (${{ matrix.key }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - key: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - key: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - key: darwin-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+          - key: darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - key: win32-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test binary
+        if: matrix.key != 'darwin-x64'
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/effql --version
+
+      - name: Collect binary
+        shell: bash
+        run: |
+          mkdir -p "artifacts/${{ matrix.key }}"
+          if [[ "${{ matrix.key }}" == win32-* ]]; then
+            cp "target/${{ matrix.target }}/release/effql.exe" "artifacts/${{ matrix.key }}/"
+          else
+            cp "target/${{ matrix.target }}/release/effql" "artifacts/${{ matrix.key }}/"
+          fi
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: effql-${{ matrix.key }}
+          path: artifacts/${{ matrix.key }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -21,59 +98,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Setup Node
+        uses: actions/setup-node@v7
         with:
-          node-version: "26"
-          cache: true
-          run-install: false
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
 
-      - name: Configure npm auth
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: effql-*
+
+      - name: Stage npm packages
         run: |
-          cat > ~/.npmrc <<'EOF'
-          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
-          registry=https://registry.npmjs.org/
-          always-auth=true
-          EOF
+          for dir in artifacts/effql-*; do mv "$dir" "artifacts/${dir#artifacts/effql-}"; done
+          node scripts/prepare-npm.mjs stage artifacts
 
-      - name: Install dependencies
-        run: vp install --frozen-lockfile
-
-      - name: Verify release tag matches package versions
-        if: github.event_name == 'release'
+      # Platform packages go first so @effql/cli never points at a missing optional dependency.
+      - name: Publish platform packages
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          VERSION="${TAG#v}"
-          CLI_VERSION=$(node -p "require('./packages/cli/package.json').version")
-          CORE_VERSION=$(node -p "require('./packages/core/package.json').version")
-
-          if [ "$VERSION" != "$CLI_VERSION" ]; then
-            echo "Release tag $TAG does not match packages/cli version $CLI_VERSION"
-            exit 1
-          fi
-
-          if [ "$VERSION" != "$CORE_VERSION" ]; then
-            echo "Release tag $TAG does not match packages/core version $CORE_VERSION"
-            exit 1
-          fi
-
-      - name: Build
-        run: vp run -r build
-
-      - name: Lint
-        run: vp lint
-
-      - name: Format check
-        run: vp fmt --check
-
-      - name: Test
-        run: vp test
-
-      - name: Example smoke test
-        run: EFFQL_SKIP_BUILD=1 vp run example:smoke
-
-      - name: Publish @effql/core
-        run: corepack pnpm --filter @effql/core publish --access public --no-git-checks --provenance
+          for dir in npm/cli-*/; do
+            npm publish "$dir" --access public --provenance
+          done
 
       - name: Publish @effql/cli
-        run: corepack pnpm --filter @effql/cli publish --access public --no-git-checks --provenance
+        run: npm publish packages/cli --access public --provenance

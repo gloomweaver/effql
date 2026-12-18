@@ -1,6 +1,6 @@
 {
   "name": "effql-workspace",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "sqlc-style TypeScript code generation for Effect SQL using Postgres introspection",
   "keywords": [
@@ -22,10 +22,9 @@
   },
   "type": "module",
   "scripts": {
-    "build": "vp run -r build",
-    "test": "vp run -r test",
-    "check": "vp check && vp run -r test && vp run -r build",
-    "ready": "vp fmt && vp lint && vp run -r test && vp run -r build",
+    "build": "cargo build --release",
+    "test": "cargo test",
+    "check": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && vp check",
     "example:smoke": "bash ./scripts/smoke-example.sh"
   },
   "devDependencies": {

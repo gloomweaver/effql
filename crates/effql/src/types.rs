@@ -1,0 +1,83 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryMode {
+    One,
+    MaybeOne,
+    Many,
+    Exec,
+}
+
+impl QueryMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "one" => Some(Self::One),
+            "maybeOne" => Some(Self::MaybeOne),
+            "many" => Some(Self::Many),
+            "exec" => Some(Self::Exec),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedParameter {
+    pub name: String,
+    /// 1-based placeholder index (`$1`, `$2`, ...).
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedQuery {
+    pub name: String,
+    pub mode: QueryMode,
+    pub source_file: PathBuf,
+    /// 1-based line of the `-- name:` header.
+    pub line: usize,
+    /// SQL as written, with `@param` names.
+    pub sql: String,
+    /// SQL with `@param` replaced by `$n` placeholders.
+    pub normalized_sql: String,
+    pub params: Vec<ParsedParameter>,
+}
+
+impl ParsedQuery {
+    pub fn location(&self) -> String {
+        format!("{}:{}", self.source_file.display(), self.line)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TsType {
+    pub ts_type: String,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyzedField {
+    pub name: String,
+    pub nullable: bool,
+    pub pg_type: String,
+    pub ts_type: String,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyzedParameter {
+    pub name: String,
+    pub index: usize,
+    pub pg_type: String,
+    pub ts_type: String,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyzedQuery {
+    pub name: String,
+    pub mode: QueryMode,
+    pub source_file: PathBuf,
+    pub sql: String,
+    pub normalized_sql: String,
+    pub params: Vec<AnalyzedParameter>,
+    pub fields: Vec<AnalyzedField>,
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@effql/cli-linux-x64",
+  "version": "0.2.0",
+  "description": "effql binary for linux-x64 (x86_64-unknown-linux-musl)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gloomweaver/effql.git",
+    "directory": "npm/cli-linux-x64"
+  },
+  "files": [
+    "bin/effql"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

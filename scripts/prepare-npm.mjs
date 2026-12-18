@@ -1,0 +1,85 @@
+// Prepares npm packages for publishing.
+//
+//   node scripts/prepare-npm.mjs check [tag]       verify Cargo, @effql/cli and platform versions (and the tag) match
+//   node scripts/prepare-npm.mjs stage <artifacts> copy built binaries into npm/cli-*/bin and
+//                                                  add optionalDependencies to @effql/cli
+//
+// <artifacts> holds one directory per platform key (e.g. artifacts/linux-x64/effql).
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+const root = new URL("..", import.meta.url).pathname;
+const readJson = (file) => JSON.parse(readFileSync(join(root, file), "utf8"));
+const writeJson = (file, value) =>
+  writeFileSync(join(root, file), `${JSON.stringify(value, null, 2)}\n`);
+
+const targets = readJson("npm/targets.json");
+const cargoVersion = /\[workspace\.package\][^[]*?\nversion = "([^"]+)"/.exec(
+  readFileSync(join(root, "Cargo.toml"), "utf8"),
+)?.[1];
+
+function check(tag) {
+  const versions = {
+    "Cargo.toml": cargoVersion,
+    "packages/cli": readJson("packages/cli/package.json").version,
+    ...Object.fromEntries(
+      Object.keys(targets).map((key) => [
+        `npm/cli-${key}`,
+        readJson(`npm/cli-${key}/package.json`).version,
+      ]),
+    ),
+  };
+  if (tag !== undefined) {
+    versions[`tag ${tag}`] = tag.replace(/^v/, "");
+  }
+
+  const distinct = new Set(Object.values(versions));
+  if (distinct.size !== 1) {
+    console.error("Version mismatch:");
+    for (const [where, version] of Object.entries(versions)) {
+      console.error(`  ${where}: ${version}`);
+    }
+    process.exit(1);
+  }
+  console.log(`All packages at ${cargoVersion}`);
+}
+
+function stage(artifactsDir) {
+  check();
+  const cli = readJson("packages/cli/package.json");
+  cli.optionalDependencies = {};
+
+  for (const key of Object.keys(targets)) {
+    const exe = key.startsWith("win32") ? "effql.exe" : "effql";
+    const source = join(artifactsDir, key, exe);
+    if (!existsSync(source)) {
+      console.error(`Missing binary for ${key}: ${source}`);
+      process.exit(1);
+    }
+    const binDir = join(root, `npm/cli-${key}/bin`);
+    mkdirSync(binDir, { recursive: true });
+    copyFileSync(source, join(binDir, exe));
+    chmodSync(join(binDir, exe), 0o755);
+    cli.optionalDependencies[`@effql/cli-${key}`] = cargoVersion;
+  }
+
+  writeJson("packages/cli/package.json", cli);
+  console.log(`Staged ${Object.keys(targets).length} binaries`);
+}
+
+const [command, arg] = process.argv.slice(2);
+if (command === "check") {
+  check(arg);
+} else if (command === "stage" && arg !== undefined) {
+  stage(arg);
+} else {
+  console.error("Usage: prepare-npm.mjs check [tag] | stage <artifacts-dir>");
+  process.exit(1);
+}

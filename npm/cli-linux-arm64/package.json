@@ -1,0 +1,24 @@
+{
+  "name": "@effql/cli-linux-arm64",
+  "version": "0.2.0",
+  "description": "effql binary for linux-arm64 (aarch64-unknown-linux-musl)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gloomweaver/effql.git",
+    "directory": "npm/cli-linux-arm64"
+  },
+  "files": [
+    "bin/effql"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

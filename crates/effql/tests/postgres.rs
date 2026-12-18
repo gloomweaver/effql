@@ -1,0 +1,283 @@
+//! Integration tests against a real Postgres. Set EFFQL_TEST_DATABASE_URL to run them,
+//! for example `postgres://postgres:postgres@127.0.0.1:54329/postgres`.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use effql::types::AnalyzedField;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    admin_url: String,
+    schema: String,
+}
+
+impl Fixture {
+    /// Creates an isolated schema and a project directory whose config points at it.
+    fn new(setup_sql: &str, queries_sql: &str) -> Option<Self> {
+        let Ok(admin_url) = std::env::var("EFFQL_TEST_DATABASE_URL") else {
+            eprintln!("skipped: set EFFQL_TEST_DATABASE_URL to run Postgres integration tests");
+            return None;
+        };
+        let schema = format!(
+            "effql_test_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        );
+
+        let mut client = postgres::Client::connect(&admin_url, postgres::NoTls).unwrap();
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}; {setup_sql}"
+            ))
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let separator = if admin_url.contains('?') { '&' } else { '?' };
+        let url = format!("{admin_url}{separator}options=-c%20search_path%3D{schema}");
+        std::fs::write(
+            dir.path().join("effql.toml"),
+            format!(
+                "queries = [\"./sql/*.sql\"]\nout_dir = \"./generated\"\n\n[db]\nurl = \"{url}\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("sql")).unwrap();
+        std::fs::write(dir.path().join("sql/queries.sql"), queries_sql).unwrap();
+
+        Some(Self {
+            dir,
+            admin_url,
+            schema,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn analyze(&self) -> anyhow::Result<Vec<effql::types::AnalyzedQuery>> {
+        let config = effql::config::load_config(self.path(), None)?;
+        let queries = effql::query::load_queries(&config)?;
+        effql::analyze::analyze_queries(&config, &queries)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Ok(mut client) = postgres::Client::connect(&self.admin_url, postgres::NoTls) {
+            let _ = client.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.schema));
+        }
+    }
+}
+
+const USERS_TABLE: &str = "
+CREATE TYPE mood AS ENUM ('happy', 'sad');
+-- RowDescription reports domain columns by their base type.
+CREATE DOMAIN email AS text;
+CREATE TABLE users (
+  id uuid PRIMARY KEY,
+  email email NOT NULL,
+  bio text,
+  tags text[] NOT NULL DEFAULT '{}',
+  mood mood,
+  created_at timestamptz NOT NULL
+);
+CREATE TABLE audit (n bigint NOT NULL);
+CREATE FUNCTION log_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO audit VALUES (1); RETURN NEW; END $$;
+CREATE TRIGGER users_audit AFTER INSERT ON users FOR EACH ROW EXECUTE FUNCTION log_insert();
+";
+
+fn field(name: &str, nullable: bool, pg_type: &str, ts_type: &str, schema: &str) -> AnalyzedField {
+    AnalyzedField {
+        name: name.into(),
+        nullable,
+        pg_type: pg_type.into(),
+        ts_type: ts_type.into(),
+        schema: schema.into(),
+    }
+}
+
+#[test]
+fn analyzes_crud_queries_and_generates_module() {
+    let Some(fixture) = Fixture::new(
+        USERS_TABLE,
+        "-- name: CreateUser :one
+INSERT INTO users (id, email, bio, tags, mood, created_at)
+VALUES (@id, @email, @bio, @tags, @mood, now())
+RETURNING id, email, bio, tags, mood, created_at;
+
+-- name: GetUser :one
+SELECT id, email, bio, tags, mood, created_at
+FROM users
+WHERE id = @id::uuid;
+
+-- name: ListUsers :many
+SELECT id, email, bio, tags, mood, created_at
+FROM users
+WHERE email <> 'nobody@example.com'
+ORDER BY created_at DESC;
+
+-- name: CountUsers :one
+SELECT count(*) AS total FROM users;
+
+-- name: DeleteUser :exec
+DELETE FROM users
+WHERE id = @id;
+",
+    ) else {
+        return;
+    };
+
+    let analyzed = fixture.analyze().unwrap();
+    let names: Vec<&str> = analyzed.iter().map(|q| q.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "CreateUser",
+            "GetUser",
+            "ListUsers",
+            "CountUsers",
+            "DeleteUser"
+        ]
+    );
+
+    let user_fields = vec![
+        field(
+            "id",
+            false,
+            "uuid",
+            "string",
+            "Schema.String.check(Schema.isGUID())",
+        ),
+        field("email", false, "text", "string", "Schema.String"),
+        field(
+            "bio",
+            true,
+            "text",
+            "string | null",
+            "Schema.NullOr(Schema.String)",
+        ),
+        field(
+            "tags",
+            false,
+            "_text",
+            "ReadonlyArray<string>",
+            "Schema.Array(Schema.String)",
+        ),
+        field(
+            "mood",
+            true,
+            "mood",
+            "\"happy\" | \"sad\" | null",
+            "Schema.NullOr(Schema.Literals([\"happy\", \"sad\"]))",
+        ),
+        field("created_at", false, "timestamptz", "Date", "Schema.Date"),
+    ];
+    assert_eq!(analyzed[0].fields, user_fields);
+    assert_eq!(analyzed[1].fields, user_fields);
+    assert_eq!(analyzed[2].fields, user_fields);
+    assert_eq!(
+        analyzed[3].fields,
+        vec![field(
+            "total",
+            true,
+            "int8",
+            "bigint | null",
+            "Schema.NullOr(Schema.BigInt)"
+        )]
+    );
+    assert!(analyzed[4].fields.is_empty());
+
+    // Parameter types are inferred by Postgres, without casts.
+    let create_params: Vec<(&str, &str)> = analyzed[0]
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.schema.as_str()))
+        .collect();
+    assert_eq!(
+        create_params,
+        [
+            ("id", "Schema.String.check(Schema.isGUID())"),
+            ("email", "Schema.String"),
+            ("bio", "Schema.String"),
+            ("tags", "Schema.Array(Schema.String)"),
+            ("mood", "Schema.Literals([\"happy\", \"sad\"])"),
+        ]
+    );
+    assert_eq!(analyzed[4].params[0].pg_type, "uuid");
+
+    // Analysis prepares statements and never executes them: the insert trigger did not fire.
+    let mut client = postgres::Client::connect(&fixture.admin_url, postgres::NoTls).unwrap();
+    let audit: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {}.audit", fixture.schema),
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(audit, 0);
+
+    let result = effql::generate(fixture.path(), None).unwrap();
+    assert_eq!(result.query_count, 5);
+    let output = std::fs::read_to_string(&result.out_file).unwrap();
+    assert!(output.contains("export const createUser = SqlSchema.findOne"));
+    assert!(output.contains(
+        "sql.unsafe(createUserSql, [request.id, request.email, request.bio, request.tags, request.mood])"
+    ));
+    assert!(output.contains("export const listUsers = SqlSchema.findAll"));
+    assert!(output.contains("'nobody@example.com'"));
+    assert!(output.contains("export const deleteUser = SqlSchema.void"));
+
+    assert!(matches!(
+        effql::check(fixture.path(), None).unwrap(),
+        effql::CheckOutcome::UpToDate(_)
+    ));
+    std::fs::write(&result.out_file, "stale").unwrap();
+    assert!(matches!(
+        effql::check(fixture.path(), None).unwrap(),
+        effql::CheckOutcome::Stale(_)
+    ));
+}
+
+#[test]
+fn reports_invalid_exec_queries_with_location() {
+    let Some(fixture) = Fixture::new(
+        USERS_TABLE,
+        "-- name: GetUser :one
+SELECT id FROM users WHERE id = @id;
+
+-- name: DeleteUser :exec
+DELETE FROM userz WHERE id = @id;
+",
+    ) else {
+        return;
+    };
+
+    let error = format!("{:#}", fixture.analyze().unwrap_err());
+    assert!(
+        error.contains("queries.sql:4: DeleteUser: relation \"userz\" does not exist"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_row_modes_without_columns() {
+    let Some(fixture) = Fixture::new(
+        USERS_TABLE,
+        "-- name: DeleteUser :one
+DELETE FROM users WHERE id = @id;
+",
+    ) else {
+        return;
+    };
+
+    let error = format!("{:#}", fixture.analyze().unwrap_err());
+    assert!(
+        error.contains("DeleteUser is :one but returns no columns"),
+        "{error}"
+    );
+}

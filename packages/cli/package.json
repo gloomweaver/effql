@@ -1,6 +1,6 @@
 {
   "name": "@effql/cli",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "sqlc-style TypeScript code generation for Effect SQL using Postgres introspection",
   "keywords": [
     "codegen",
@@ -20,33 +20,17 @@
     "directory": "packages/cli"
   },
   "bin": {
-    "effql": "./dist/index.mjs"
+    "effql": "./bin/effql.js"
   },
   "files": [
-    "dist"
+    "bin"
   ],
   "type": "module",
-  "types": "./dist/index.d.mts",
-  "exports": {
-    ".": "./dist/index.mjs",
-    "./package.json": "./package.json"
-  },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "scripts": {
-    "build": "vp pack",
-    "dev": "vp pack --watch",
-    "test": "vp test",
-    "check": "vp check"
-  },
-  "dependencies": {
-    "@effql/core": "workspace:*"
-  },
-  "devDependencies": {
-    "@types/node": "catalog:",
-    "typescript": "catalog:",
-    "vite-plus": "catalog:"
+  "engines": {
+    "node": ">=18"
   }
 }

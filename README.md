@@ -2,22 +2,19 @@
 
 [![CI](https://github.com/gloomweaver/effql/actions/workflows/ci.yml/badge.svg)](https://github.com/gloomweaver/effql/actions/workflows/ci.yml)
 [![npm: @effql/cli](https://img.shields.io/npm/v/%40effql%2Fcli?label=%40effql%2Fcli)](https://www.npmjs.com/package/@effql/cli)
-[![npm: @effql/core](https://img.shields.io/npm/v/%40effql%2Fcore?label=%40effql%2Fcore)](https://www.npmjs.com/package/@effql/core)
 
 `effql` is a `sqlc`-style TypeScript code generator for Effect 4 (`effect` / `effect/sql`).
 
-It keeps a SQL-first workflow, uses Postgres introspection to infer types, and emits Effect-native code built around `Schema` and `SqlSchema.*`.
-
-## Packages
-
-- [`@effql/cli`](https://www.npmjs.com/package/@effql/cli) — CLI package providing the `effql` command
-- [`@effql/core`](https://www.npmjs.com/package/@effql/core) — config loading, SQL parsing, Postgres analysis, and code generation
+You write SQL; effql asks Postgres to describe each query (it never runs them) and emits Effect-native code built around `Schema` and `SqlSchema.*`. The generator is a single native binary written in Rust, distributed through npm.
 
 ## Installation
 
 ```bash
-npm install -D @effql/cli @effql/core
+npm install -D @effql/cli
+pnpm add -D @effql/cli
 ```
+
+`@effql/cli` pulls in the prebuilt binary for your platform as an optional dependency (`@effql/cli-<os>-<arch>`): macOS arm64/x64, Linux arm64/x64 (static musl builds) and Windows x64. On anything else, build from source with `cargo install --path crates/effql` and point `EFFQL_BINARY` at the result.
 
 Generated code targets Effect 4, so your app also needs `effect@^4` and a SQL driver such as `@effect/sql-pg@^4`:
 
@@ -25,120 +22,62 @@ Generated code targets Effect 4, so your app also needs `effect@^4` and a SQL dr
 npm install effect @effect/sql-pg
 ```
 
-```bash
-pnpm add -D @effql/cli @effql/core
-```
-
 ## CLI usage
 
-Bootstrap a project:
-
 ```bash
-npx @effql/cli init
-npx @effql/cli init --config ./effql.config.ts
+npx effql init                      # writes effql.toml and sql/queries.sql
+npx effql generate                  # analyzes queries and writes generated/index.ts
+npx effql check                     # exits 1 if generated/index.ts is out of date (for CI)
+npx effql generate --config ./db/effql.toml
 ```
 
-This creates:
-
-- `effql.config.ts`
-- `sql/queries.sql`
-- `package.json` if one does not already exist
-
-Installed locally:
-
-```bash
-npx effql init
-npx effql generate
-npx effql generate --config ./effql.config.ts
-```
-
-One-off without installing:
-
-```bash
-npx @effql/cli generate
-npx @effql/cli generate --config ./effql.config.ts
-```
-
-Also works with pnpm:
-
-```bash
-pnpm dlx @effql/cli generate
-```
-
-Yes — `npx` works because `@effql/cli` publishes the `effql` bin.
-
-## Quick start
-
-Try the example in two commands:
-
-```bash
-vp run -r build
-vp run @effql/example-basic#generate
-```
-
-Then start the example API:
-
-```bash
-vp run @effql/example-basic#start
-```
-
-Or run the full smoke test used by CI:
-
-```bash
-pnpm run example:smoke
-```
+One-off without installing: `npx @effql/cli generate` or `pnpm dlx @effql/cli generate`.
 
 ## Config
 
-`effql` uses code-based config:
+`effql.toml` (or `effql.json` with the same keys) next to your SQL:
 
-```ts
-import { defineConfig } from "@effql/core";
+```toml
+dialect = "postgres"
+queries = ["./sql/**/*.sql"] # globs, relative to the config file
+out_dir = "./generated"
 
-export default defineConfig({
-  dialect: "postgres",
-  db: {
-    url: process.env.DATABASE_URL!,
-  },
-  queries: ["./sql/**/*.sql"],
-  outDir: "./generated",
-});
+[db]
+# ${VAR} and ${VAR:-default} read environment variables.
+url = "${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/postgres}"
+
+# Optional: override the generated type for a Postgres type name.
+[types.citext]
+ts_type = "string"
+schema = "Schema.String"
 ```
-
-Supported config filenames:
-
-- `effql.config.ts`
-- `effql.config.mts`
-- `effql.config.js`
-- `effql.config.mjs`
-- `effql.config.cts`
-- `effql.config.cjs`
 
 ## SQL example
 
 ```sql
 -- name: CreateUser :one
 INSERT INTO users (id, email, created_at)
-VALUES (@id::uuid, @email::text, now())
+VALUES (@id, @email, now())
 RETURNING id, email, created_at;
 
 -- name: GetUser :one
 SELECT id, email, created_at
 FROM users
-WHERE id = @id::uuid;
+WHERE id = @id;
 ```
+
+Parameter types are inferred by Postgres, so casts such as `@id::uuid` are optional. `@` inside string literals, quoted identifiers, dollar-quoted strings and comments is ignored, and operators like `@>` and `<@` keep working.
+
+| Annotation  | Generated wrapper         | Returns                                  |
+| ----------- | ------------------------- | ---------------------------------------- |
+| `:one`      | `SqlSchema.findOne`       | the row; fails with `NoSuchElementError` |
+| `:maybeOne` | `SqlSchema.findOneOption` | `Option` of the row                      |
+| `:many`     | `SqlSchema.findAll`       | array of rows                            |
+| `:exec`     | `SqlSchema.void`          | `void`                                   |
 
 ## Generated output shape
 
-Starter `sql/queries.sql` contains a simple `Healthcheck` query you can edit right away.
-
-Generated modules export:
-
-- `*ParamsSchema`
-- `*ResultSchema`
-- `*Params` / `*Result` type aliases
-- raw `*Sql` strings
-- executable `SqlSchema.*` wrappers
+Generated modules export `*ParamsSchema`, `*ResultSchema`, `*Params` / `*Result` types, raw `*Sql` strings and executable `SqlSchema.*` wrappers:
 
 ```ts
 export const CreateUserResultSchema = Schema.Struct({
@@ -155,66 +94,67 @@ export const createUser = SqlSchema.findOne({
 });
 ```
 
+`effql check` compares byte for byte, so exclude the output directory from your formatter.
+
 ## Example project
 
-See `examples/basic` for the easiest end-to-end demo:
+See `examples/basic` for an end-to-end demo:
 
 - `compose.yaml` starts Postgres on `127.0.0.1:54329`
 - `schema.sql` creates and seeds `users`
 - `sql/queries.sql` defines CRUD queries
 - `generated/index.ts` is committed generated output
-- `src/httpApi.ts` and `src/server.ts` show runtime usage
+- `src/httpApi.ts` and `src/server.ts` serve it with `effect/http-api`
+
+```bash
+cargo build --release
+vp run @effql/example-basic#generate
+vp run @effql/example-basic#start
+```
+
+Or run the full smoke test used by CI: `vp run example:smoke`.
 
 ## Status
 
-This is an early **Postgres-only MVP**.
+This is an early **Postgres-only** release.
 
-What works today:
+- Query annotations: `:one`, `:maybeOne`, `:many`, `:exec`
+- Named params via `@param`, types inferred by Postgres
+- Enums become `Schema.Literals`, arrays `Schema.Array`, domains map to their base type
+- Analysis uses `Parse`/`Describe` only, so triggers, sequences and locks are untouched and `:exec` queries are validated
 
-- TS / JS config via `defineConfig()`
-- query annotations: `:one`, `:maybeOne`, `:many`, `:exec`
-- named params via `@param`
-- Postgres-backed type inference
-- generated `Schema` exports and `SqlSchema.findOne/findOneOption/findAll/void` wrappers
-  (`:one` → `findOne`, which fails with `NoSuchElementError` on zero rows; `:maybeOne` → `findOneOption`, which returns an `Option`)
-- self-contained CRUD example with Docker Compose and an Effect HTTP API
+Known limitations:
 
-## Known limitations
+- generation requires a live database connection; TLS connections (`sslmode=require`) are not supported yet
+- nullability inference is conservative: expressions are nullable, and columns from the nullable side of an outer join are not yet detected
+- output is a single generated module per config
 
-Current MVP limitations:
+## Repository layout
 
-- Postgres only
-- generation requires a live database connection
-- named params currently work best with explicit casts, for example `@id::uuid`
-- nullability inference is intentionally conservative
-- output is currently a single generated module per target
-- API / config shape may still evolve before a stable release
+- `crates/effql` — the Rust CLI and library (config, SQL lexer, Postgres analysis, code generation)
+- `packages/cli` — `@effql/cli`, a small Node launcher that runs the native binary
+- `npm/cli-*` — per-platform packages that carry the binaries
+- `examples/basic` — end-to-end example app
 
 ## Publishing
 
-A GitHub Actions release workflow publishes the npm packages when a GitHub release is marked as `published`.
+Publishing a GitHub release runs `.github/workflows/release.yml`, which:
 
-Before using it:
+- checks that the tag matches `Cargo.toml`, `packages/cli` and every `npm/cli-*` version (`node scripts/prepare-npm.mjs check v0.2.0`)
+- builds the binary on each platform
+- copies the binaries into `npm/cli-*`, adds them to `@effql/cli` as `optionalDependencies`, and publishes the platform packages, then `@effql/cli`
 
-- add an `NPM_TOKEN` repository secret if you keep token-based publishing
-- make sure you own/publish to both `@effql/cli` and `@effql/core` on npm
-- create releases with tags that match the package versions, for example `v0.1.1`
-
-The release workflow:
-
-- installs dependencies
-- verifies the release tag matches `packages/cli` and `packages/core` versions
-- builds, lints, formats, tests, and runs the example smoke test
-- publishes `@effql/core`
-- publishes `@effql/cli`
+It needs an `NPM_TOKEN` repository secret with publish rights to the `@effql` scope.
 
 ## Development
 
 ```bash
-vp install
-vp lint
-vp fmt
-vp test
-vp run -r build
-pnpm run example:smoke
+cargo test                                   # unit tests
+EFFQL_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/postgres cargo test   # plus Postgres integration tests
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+vp install && vp check                       # JS: launcher, example, format
+vp run example:smoke
 ```
+
+From inside this repository the `effql` launcher falls back to `target/release/effql` (then `target/debug`), so the example uses your local build.

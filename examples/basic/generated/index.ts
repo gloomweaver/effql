@@ -30,8 +30,9 @@ RETURNING id, email, created_at`;
 export const createUser = SqlSchema.findOne({
   Request: CreateUserParamsSchema,
   Result: CreateUserResultSchema,
-  execute: (request) =>
-    SqlClient.SqlClient.use((sql) => sql.unsafe(createUserSql, [request.id, request.email])),
+  execute: (request) => SqlClient.SqlClient.use((sql) =>
+    sql.unsafe(createUserSql, [request.id, request.email])
+  ),
 });
 
 /**
@@ -60,7 +61,9 @@ WHERE id = $1::uuid`;
 export const getUser = SqlSchema.findOne({
   Request: GetUserParamsSchema,
   Result: GetUserResultSchema,
-  execute: (request) => SqlClient.SqlClient.use((sql) => sql.unsafe(getUserSql, [request.id])),
+  execute: (request) => SqlClient.SqlClient.use((sql) =>
+    sql.unsafe(getUserSql, [request.id])
+  ),
 });
 
 /**
@@ -87,7 +90,9 @@ ORDER BY created_at DESC`;
 export const listUsers = SqlSchema.findAll({
   Request: ListUsersParamsSchema,
   Result: ListUsersResultSchema,
-  execute: () => SqlClient.SqlClient.use((sql) => sql.unsafe(listUsersSql)),
+  execute: () => SqlClient.SqlClient.use((sql) =>
+    sql.unsafe(listUsersSql)
+  ),
 });
 
 /**
@@ -119,8 +124,9 @@ RETURNING id, email, created_at`;
 export const updateUser = SqlSchema.findOne({
   Request: UpdateUserParamsSchema,
   Result: UpdateUserResultSchema,
-  execute: (request) =>
-    SqlClient.SqlClient.use((sql) => sql.unsafe(updateUserSql, [request.email, request.id])),
+  execute: (request) => SqlClient.SqlClient.use((sql) =>
+    sql.unsafe(updateUserSql, [request.email, request.id])
+  ),
 });
 
 /**
@@ -140,5 +146,7 @@ export const deleteUserSql = String.raw`DELETE FROM users
 WHERE id = $1::uuid`;
 export const deleteUser = SqlSchema.void({
   Request: DeleteUserParamsSchema,
-  execute: (request) => SqlClient.SqlClient.use((sql) => sql.unsafe(deleteUserSql, [request.id])),
+  execute: (request) => SqlClient.SqlClient.use((sql) =>
+    sql.unsafe(deleteUserSql, [request.id])
+  ),
 });

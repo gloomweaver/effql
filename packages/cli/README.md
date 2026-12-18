@@ -2,54 +2,26 @@
 
 [![npm: @effql/cli](https://img.shields.io/npm/v/%40effql%2Fcli?label=%40effql%2Fcli)](https://www.npmjs.com/package/@effql/cli)
 
-CLI package for `effql`.
+The `effql` command: `sqlc`-style TypeScript code generation for Effect 4 SQL.
 
-It publishes the `effql` command.
+This package is a small launcher. The generator itself is a native Rust binary that npm installs from the matching platform package (`@effql/cli-darwin-arm64`, `-darwin-x64`, `-linux-arm64`, `-linux-x64` or `-win32-x64`). Set `EFFQL_BINARY` to use a binary from elsewhere.
 
 ## Install
 
 ```bash
-npm install -D @effql/cli @effql/core
+npm install -D @effql/cli
+pnpm add -D @effql/cli
 ```
 
-```bash
-pnpm add -D @effql/cli @effql/core
-```
+Installing with `--omit=optional` / `--no-optional` skips the binary; reinstall without it.
 
 ## Usage
 
-Bootstrap a project:
-
 ```bash
-npx @effql/cli init
-npx @effql/cli init --config ./effql.config.ts
+npx effql init       # writes effql.toml and sql/queries.sql
+npx effql generate   # writes generated/index.ts
+npx effql check      # fails if the generated module is out of date
+npx effql --help
 ```
 
-This writes:
-
-- `effql.config.ts`
-- `sql/queries.sql`
-- `package.json` if missing
-
-Installed locally:
-
-```bash
-npx effql init
-npx effql generate
-npx effql generate --config ./effql.config.ts
-```
-
-One-off usage:
-
-```bash
-npx @effql/cli generate
-pnpm dlx @effql/cli generate
-```
-
-## Help
-
-```bash
-effql --help
-```
-
-See the main repo README for config details and the end-to-end example.
+See the [main README](https://github.com/gloomweaver/effql#readme) for config and the end-to-end example.

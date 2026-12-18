@@ -6,16 +6,15 @@
   "scripts": {
     "db:start": "docker compose up -d --wait",
     "db:stop": "docker compose down -v",
-    "generate": "docker compose up -d --wait && node ../../packages/cli/dist/index.mjs generate --config ./effql.config.ts",
-    "start": "docker compose up -d --wait && node --experimental-strip-types ./src/server.ts"
+    "generate": "docker compose up -d --wait && effql generate",
+    "start": "docker compose up -d --wait && node --experimental-strip-types ./src/server.ts",
+    "check": "docker compose up -d --wait && effql check"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/sql-pg": "catalog:",
     "@effql/cli": "workspace:*",
-    "@effql/core": "workspace:*",
-    "effect": "catalog:",
-    "pg": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

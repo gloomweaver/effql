@@ -9,5 +9,5 @@
     "verbatimModuleSyntax": true,
     "types": ["node"]
   },
-  "include": ["effql.config.ts", "generated/**/*.ts", "src/**/*.ts"]
+  "include": ["generated/**/*.ts", "src/**/*.ts"]
 }
