@@ -175,6 +175,33 @@ export type UserId = Schema.Schema.Type<typeof UserId>;
 
 Make values with `Schema.decodeSync(UserId)(raw)`, or take them from query results. Expressions (`count(*)`, `u.id::text`) and parameters used in other ways stay unbranded.
 
+## Constraint errors
+
+With `constraint_errors = true` (written by `effql init`), every INSERT, UPDATE and DELETE query maps the constraint violations it can cause to typed errors, one `Schema.TaggedError` class per constraint, named after it:
+
+```sql
+-- name: CreateUser :exec
+INSERT INTO users (id, email) VALUES (@id, @email);
+```
+
+```ts
+export class UsersEmailKeyViolation extends Schema.TaggedError<UsersEmailKeyViolation>()(
+  "UsersEmailKeyViolation",
+  EffqlConstraintFields, // { table, constraint, detail? }
+) {}
+
+createUser({ id, email }).pipe(
+  Effect.catchTag("UsersEmailKeyViolation", () => Effect.fail(new EmailTaken({ email }))),
+);
+```
+
+The error channel of `createUser` gains `UsersPkeyViolation | UsersEmailKeyViolation`, so the compiler tells you which violations a write can raise. effql reads them from the catalog:
+
+- INSERT and UPDATE: the primary key, unique, foreign key, check and exclusion constraints of the target table.
+- UPDATE and DELETE: the foreign keys of other tables that reference the target table without `ON DELETE`/`ON UPDATE CASCADE`, `SET NULL` or `SET DEFAULT`. Postgres reports those on the referencing table, for example `CommentsPostIdFkeyViolation` for a DELETE from `posts`.
+
+Other errors, and violations raised by triggers or by constraints on other tables, stay `SqlError`.
+
 ## Nullability
 
 A result field is `Schema.NullOr(...)` unless effql can prove it is never NULL:

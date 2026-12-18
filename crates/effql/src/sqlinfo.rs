@@ -64,6 +64,21 @@ pub struct StatementInfo {
     pub targets: Option<Vec<Target>>,
     /// Parameters compared with, assigned to or inserted into a column.
     pub params: Vec<ParamUse>,
+    /// The table an INSERT, UPDATE or DELETE writes to.
+    pub write: Option<Write>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteKind {
+    Insert,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Write {
+    pub kind: WriteKind,
+    pub relation: Relation,
 }
 
 /// `$n` used directly against a column: `col = $n`, `col = ANY($n)`,
@@ -97,6 +112,7 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             builder.collect_ctes(insert.with_clause.as_ref());
             if let Some(relation) = &insert.relation {
                 builder.range_var(relation, false);
+                builder.set_write(WriteKind::Insert, relation);
             }
             builder.insert_params(insert);
             builder.returning(insert.returning_clause.as_ref())
@@ -105,6 +121,7 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             builder.collect_ctes(update.with_clause.as_ref());
             if let Some(relation) = &update.relation {
                 builder.range_var(relation, false);
+                builder.set_write(WriteKind::Update, relation);
             }
             for item in &update.from_clause {
                 builder.add_from_item(item, false);
@@ -119,6 +136,7 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             builder.collect_ctes(delete.with_clause.as_ref());
             if let Some(relation) = &delete.relation {
                 builder.range_var(relation, false);
+                builder.set_write(WriteKind::Delete, relation);
             }
             for item in &delete.using_clause {
                 builder.add_from_item(item, false);
@@ -138,6 +156,7 @@ struct Builder {
     ctes: Vec<String>,
     range: Vec<RangeEntry>,
     params: Vec<ParamUse>,
+    write: Option<Write>,
 }
 
 impl Builder {
@@ -173,7 +192,18 @@ impl Builder {
             range: std::mem::take(&mut self.range),
             targets,
             params: std::mem::take(&mut self.params),
+            write: self.write.take(),
         }
+    }
+
+    fn set_write(&mut self, kind: WriteKind, var: &protobuf::RangeVar) {
+        self.write = Some(Write {
+            kind,
+            relation: Relation {
+                schema: (!var.schemaname.is_empty()).then(|| var.schemaname.clone()),
+                name: var.relname.clone(),
+            },
+        });
     }
 
     fn column_ref(&self, node: &protobuf::Node) -> Option<(Option<usize>, String)> {
@@ -644,6 +674,17 @@ mod tests {
         );
         let info = analyze("DELETE FROM posts WHERE id = $1").unwrap();
         assert_eq!(uses(&info), [(1, Some(0), "id", false)]);
+        assert_eq!(
+            info.write,
+            Some(Write {
+                kind: WriteKind::Delete,
+                relation: Relation {
+                    schema: None,
+                    name: "posts".into()
+                }
+            })
+        );
+        assert_eq!(analyze("SELECT 1").unwrap().write, None);
     }
 
     #[test]

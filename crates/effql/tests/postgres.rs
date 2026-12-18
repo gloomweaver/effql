@@ -688,3 +688,80 @@ INSERT INTO users (id, email) VALUES (@id, @email);
     let offline = effql::render(fixture.path(), None, Some(effql::SchemaSource::Cache)).unwrap();
     assert_eq!(offline.1, output);
 }
+
+#[test]
+fn collects_the_constraints_a_write_can_violate() {
+    let Some(fixture) = Fixture::new(
+        &format!(
+            "{BLOG}
+CREATE TABLE likes (
+  post_id bigint REFERENCES posts (id) ON DELETE CASCADE,
+  amount int4 CHECK (amount > 0)
+);"
+        ),
+        "-- name: CreatePost :one
+INSERT INTO posts (id, author_id) VALUES (@id, @author) RETURNING id;
+
+-- name: DeletePost :exec
+DELETE FROM posts WHERE id = @id;
+
+-- name: RenameUser :exec
+UPDATE users SET id = @new_id WHERE id = @id;
+
+-- name: ListPosts :many
+SELECT id FROM posts;
+",
+    ) else {
+        return;
+    };
+    let config = fixture.path().join("effql.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        toml.replace(
+            "out_dir = \"./generated\"\n",
+            "out_dir = \"./generated\"\nconstraint_errors = true\n",
+        ),
+    )
+    .unwrap();
+
+    let analyzed = fixture.analyze().unwrap();
+    let errors = |q: &effql::types::AnalyzedQuery| -> Vec<String> {
+        q.constraint_errors
+            .iter()
+            .map(|e| format!("{}.{} {}", e.table, e.constraint, e.class_name))
+            .collect()
+    };
+    assert_eq!(
+        errors(&analyzed[0]),
+        [
+            "posts.posts_author_id_fkey PostsAuthorIdFkeyViolation",
+            "posts.posts_editor_id_fkey PostsEditorIdFkeyViolation",
+            "posts.posts_pkey PostsPkeyViolation",
+        ]
+    );
+    // A DELETE can only break foreign keys that point at the table without
+    // ON DELETE CASCADE.
+    assert_eq!(
+        errors(&analyzed[1]),
+        ["comments.comments_post_id_fkey CommentsPostIdFkeyViolation"]
+    );
+    assert_eq!(
+        errors(&analyzed[2]),
+        [
+            "posts.posts_author_id_fkey PostsAuthorIdFkeyViolation",
+            "posts.posts_editor_id_fkey PostsEditorIdFkeyViolation",
+            "users.users_pkey UsersPkeyViolation",
+        ]
+    );
+    assert!(errors(&analyzed[3]).is_empty());
+
+    let module = effql::generator::render_effect_module(&analyzed);
+    assert!(module.contains("import { Effect, Schema } from \"effect\";"));
+    assert!(module.contains(
+        "export class PostsPkeyViolation extends Schema.TaggedError<PostsPkeyViolation>()(\"PostsPkeyViolation\", EffqlConstraintFields) {}"
+    ));
+    assert!(module.contains("const createPostQuery = SqlSchema.findOne({"));
+    assert!(module.contains("\"comments.comments_post_id_fkey\": CommentsPostIdFkeyViolation,"));
+    assert!(module.contains("export const listPosts = SqlSchema.findAll({"));
+}

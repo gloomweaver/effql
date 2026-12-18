@@ -17,7 +17,7 @@ use crate::describe::Described;
 use crate::types::ParsedQuery;
 
 /// Bumped when the file format changes; older files count as stale.
-pub const CACHE_VERSION: u32 = 2;
+pub const CACHE_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Entry {
@@ -195,6 +195,7 @@ mod tests {
                 facts: Default::default(),
             }],
             param_columns: vec![],
+            constraints: vec![],
         }
     }
 

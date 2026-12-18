@@ -37,6 +37,10 @@ struct UserConfig {
     /// a domain name for domains.
     #[serde(default)]
     brand_names: BTreeMap<String, String>,
+    /// Map constraint violations of INSERT, UPDATE and DELETE queries to
+    /// typed errors, one class per constraint.
+    #[serde(default)]
+    constraint_errors: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -102,6 +106,7 @@ pub struct ResolvedConfig {
     pub brand_keys: bool,
     pub brand_domains: bool,
     pub brand_names: BTreeMap<String, String>,
+    pub constraint_errors: bool,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
 }
@@ -260,6 +265,7 @@ pub fn parse_config(
         brand_keys: user.brands.iter().any(|b| b == "keys"),
         brand_domains: user.brands.iter().any(|b| b == "domains"),
         brand_names: user.brand_names,
+        constraint_errors: user.constraint_errors,
         cache_dir: normalize(&root_dir.join(user.cache_dir.as_deref().unwrap_or(".effql"))),
         root_dir,
         config_file,

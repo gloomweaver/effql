@@ -51,6 +51,8 @@ pub fn render_toml_config() -> String {
         "# Branded ids: users.id becomes UserId, and foreign keys to it share the brand.",
         "# Add \"domains\" to brand CREATE DOMAIN types too.",
         "brands = [\"keys\"]",
+        "# Typed errors (UsersEmailKeyViolation, ...) for constraint violations in writes.",
+        "constraint_errors = true",
         "",
         "[db]",
         "# ${VAR} and ${VAR:-default} read environment variables.",

@@ -94,6 +94,19 @@ pub struct AnalyzedQuery {
     pub fields: Vec<AnalyzedField>,
     /// Branded types the query's schemas refer to.
     pub brands: Vec<Brand>,
+    /// Typed errors for the constraints the query can violate
+    /// (empty unless `constraint_errors` is on).
+    pub constraint_errors: Vec<ConstraintError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintError {
+    /// The generated error class, for example `UsersEmailKeyViolation`.
+    pub class_name: String,
+    /// The table Postgres reports in the error.
+    pub table: String,
+    pub constraint: String,
+    pub kind: crate::describe::ConstraintKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,7 +10,8 @@ use crate::brands;
 use crate::config::ResolvedConfig;
 use crate::describe::{ColumnFacts, Described, PgKind, PgType};
 use crate::types::{
-    AnalyzedField, AnalyzedParameter, AnalyzedQuery, Brand, ParsedQuery, QueryMode, TsType,
+    AnalyzedField, AnalyzedParameter, AnalyzedQuery, Brand, ConstraintError, ParsedQuery,
+    QueryMode, TsType,
 };
 
 pub fn analyze_queries(
@@ -42,6 +43,29 @@ pub fn analyze_queries(
                 Some(_) => {}
                 None => {
                     seen.insert(&brand.name, (&brand.base_schema, query));
+                }
+            }
+        }
+    }
+    // One error class name must mean one constraint.
+    let mut classes: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for query in &analyzed {
+        for error in &query.constraint_errors {
+            let key = (error.table.as_str(), error.constraint.as_str());
+            match classes.get(error.class_name.as_str()) {
+                Some(seen) if *seen != key => {
+                    return Err(anyhow!(
+                        "Constraints {}.{} and {}.{} both map to the error class {}. Rename one of them",
+                        seen.0,
+                        seen.1,
+                        key.0,
+                        key.1,
+                        error.class_name
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    classes.insert(&error.class_name, key);
                 }
             }
         }
@@ -190,6 +214,20 @@ pub fn analyze_query(
         params,
         fields,
         brands: brander.used,
+        constraint_errors: if config.constraint_errors {
+            described
+                .constraints
+                .iter()
+                .map(|c| ConstraintError {
+                    class_name: format!("{}Violation", brands::pascal(&c.name)),
+                    table: c.table.clone(),
+                    constraint: c.name.clone(),
+                    kind: c.kind,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -697,6 +735,7 @@ mod tests {
                 column("tags", array(mood())),
             ],
             param_columns: vec![],
+            constraints: vec![],
         };
         assert_eq!(
             runtime_sql(&query, &described).unwrap(),
@@ -707,6 +746,7 @@ mod tests {
             params: vec![],
             columns: vec![column("id", PgType::simple("int4"))],
             param_columns: vec![],
+            constraints: vec![],
         };
         assert_eq!(runtime_sql(&query, &plain).unwrap(), query.normalized_sql);
 
@@ -717,6 +757,7 @@ mod tests {
                 column("id", PgType::simple("int4")),
             ],
             param_columns: vec![],
+            constraints: vec![],
         };
         let error = runtime_sql(&query, &duplicate).unwrap_err().to_string();
         assert!(error.contains("column \"id\" appears twice"), "{error}");

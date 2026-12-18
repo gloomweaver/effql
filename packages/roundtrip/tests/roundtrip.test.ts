@@ -54,6 +54,15 @@ CREATE TABLE things (
   pt point NOT NULL,
   home address NOT NULL
 );
+CREATE TABLE owners (
+  id int8 PRIMARY KEY,
+  email text NOT NULL UNIQUE,
+  age int4 NOT NULL CHECK (age >= 0)
+);
+CREATE TABLE pets (
+  id int8 PRIMARY KEY,
+  owner_id int8 NOT NULL REFERENCES owners (id)
+);
 `;
 
 const pg = (url: string) => PgClient.layer({ url: Redacted.make(url) });
@@ -88,7 +97,7 @@ beforeAll(async () => {
 
   writeFileSync(
     `${project}/effql.toml`,
-    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\nbrands = ["keys", "domains"]\n\n[db]\nurl = "${url}"\n`,
+    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\nbrands = ["keys", "domains"]\nconstraint_errors = true\n\n[db]\nurl = "${url}"\n`,
   );
   const result = spawnSync(process.execPath, [launcher, "generate"], {
     cwd: project,
@@ -176,4 +185,35 @@ test.skipIf(baseUrl === undefined)("round-trips every mapped type", async () => 
   expect(homes).toEqual([
     { id: 1n, home: { street: "Main St", zip: 12345, tags: ["a", "b"] }, other_label: null },
   ]);
+});
+
+test.skipIf(baseUrl === undefined)("maps constraint violations to typed errors", async () => {
+  // oxlint-disable-next-line typescript/no-explicit-any -- the module is generated at test time
+  const fail = (effect: Effect.Effect<unknown, any, SqlClient>): Promise<any> =>
+    run(Effect.flip(effect));
+
+  await run(generated.insertOwner({ id: 1n, email: "ada@example.com", age: 36 }));
+  await run(generated.insertPet({ id: 1n, owner_id: 1n }));
+
+  const duplicate = await fail(generated.insertOwner({ id: 2n, email: "ada@example.com", age: 1 }));
+  expect(duplicate).toBeInstanceOf(generated.OwnersEmailKeyViolation);
+  expect(duplicate).toMatchObject({
+    _tag: "OwnersEmailKeyViolation",
+    table: "owners",
+    constraint: "owners_email_key",
+  });
+  expect(duplicate.detail).toContain("ada@example.com");
+
+  const samePk = await fail(generated.insertOwner({ id: 1n, email: "b@example.com", age: 1 }));
+  expect(samePk._tag).toBe("OwnersPkeyViolation");
+
+  const negative = await fail(generated.insertOwner({ id: 3n, email: "c@example.com", age: -1 }));
+  expect(negative._tag).toBe("OwnersAgeCheckViolation");
+
+  const orphan = await fail(generated.insertPet({ id: 2n, owner_id: 99n }));
+  expect(orphan).toMatchObject({ _tag: "PetsOwnerIdFkeyViolation", table: "pets" });
+
+  // Deleting a referenced row reports the referencing table's foreign key.
+  const referenced = await fail(generated.deleteOwner({ id: 1n }));
+  expect(referenced._tag).toBe("PetsOwnerIdFkeyViolation");
 });

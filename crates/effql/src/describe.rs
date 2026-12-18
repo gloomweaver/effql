@@ -106,6 +106,27 @@ pub struct Described {
     /// column says about brands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_columns: Vec<ParamColumn>,
+    /// Constraints the statement can violate (for INSERT, UPDATE and DELETE).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConstraintRef {
+    /// The table Postgres names in the error (for a foreign key, the referencing table).
+    pub table: String,
+    pub kind: ConstraintKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConstraintKind {
+    PrimaryKey,
+    Unique,
+    ForeignKey,
+    Check,
+    Exclusion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +215,10 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
         Some(info) => describe_param_columns(client, info, &relations)?,
         None => Vec::new(),
     };
+    let constraints = match info.as_ref().and_then(|info| info.write.as_ref()) {
+        Some(write) => load_constraints(client, write)?,
+        None => Vec::new(),
+    };
 
     let columns = statement.columns();
     if columns.is_empty() {
@@ -201,6 +226,7 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
             params,
             columns: Vec::new(),
             param_columns,
+            constraints,
         });
     }
 
@@ -244,7 +270,57 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
         params,
         columns,
         param_columns,
+        constraints,
     })
+}
+
+/// Constraints an INSERT or UPDATE of `write` can violate on its own table
+/// (NOT NULL is left out: parameters are never null),
+/// and, for UPDATE and DELETE, the foreign keys of other tables that
+/// reference it without a cascading action.
+fn load_constraints(client: &mut Client, write: &sqlinfo::Write) -> Result<Vec<ConstraintRef>> {
+    let own = write.kind != sqlinfo::WriteKind::Delete;
+    let referencing = write.kind != sqlinfo::WriteKind::Insert;
+    let delete = write.kind == sqlinfo::WriteKind::Delete;
+    let rows = client
+        .query(
+            "WITH target AS (SELECT to_regclass($1)::oid AS rel)
+             SELECT c.relname::text, k.contype::text, k.conname::text
+             FROM pg_constraint k
+             JOIN pg_class c ON c.oid = k.conrelid
+             WHERE $2 AND k.conrelid = (SELECT rel FROM target)
+               AND k.contype IN ('p', 'u', 'f', 'c', 'x')
+             UNION ALL
+             SELECT c.relname::text, 'f', k.conname::text
+             FROM pg_constraint k
+             JOIN pg_class c ON c.oid = k.conrelid
+             WHERE $3 AND k.contype = 'f' AND k.confrelid = (SELECT rel FROM target)
+               AND (CASE WHEN $4 THEN k.confdeltype ELSE k.confupdtype END) IN ('a', 'r')
+             ORDER BY 1, 2, 3",
+            &[&write.relation.qualified(), &own, &referencing, &delete],
+        )
+        .context("Could not load the constraints of the table a query writes to")?;
+
+    let mut constraints: Vec<ConstraintRef> = rows
+        .iter()
+        .filter_map(|row| {
+            let kind = match row.get::<_, String>(1).as_str() {
+                "p" => ConstraintKind::PrimaryKey,
+                "u" => ConstraintKind::Unique,
+                "f" => ConstraintKind::ForeignKey,
+                "c" => ConstraintKind::Check,
+                "x" => ConstraintKind::Exclusion,
+                _ => return None,
+            };
+            Some(ConstraintRef {
+                table: row.get(0),
+                kind,
+                name: row.get(2),
+            })
+        })
+        .collect();
+    constraints.dedup();
+    Ok(constraints)
 }
 
 /// Resolves `col = $n`-style uses to table columns and loads their facts.
