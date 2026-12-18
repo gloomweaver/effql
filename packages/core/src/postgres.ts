@@ -323,7 +323,7 @@ function resolvePgTypeByName(
 
   switch (pgType.toLowerCase()) {
     case "uuid":
-      return { tsType: "string", schema: "Schema.String.check(Schema.isUUID())" };
+      return { tsType: "string", schema: "Schema.String.check(Schema.isGUID())" };
     case "text":
     case "varchar":
     case "bpchar":

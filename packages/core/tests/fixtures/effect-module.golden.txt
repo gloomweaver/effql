@@ -12,11 +12,11 @@ import { SqlClient, SqlSchema } from "effect/sql";
  * ```
  */
 export const GetUserParamsSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
 });
 export type GetUserParams = Schema.Schema.Type<typeof GetUserParamsSchema>;
 export const GetUserResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
 });
 export type GetUserResult = Schema.Schema.Type<typeof GetUserResultSchema>;

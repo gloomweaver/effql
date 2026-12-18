@@ -17,7 +17,7 @@ test("renders an effect/sql module", async () => {
           index: 1,
           pgType: "uuid",
           tsType: "string",
-          schema: "Schema.String.check(Schema.isUUID())",
+          schema: "Schema.String.check(Schema.isGUID())",
         },
       ],
       fields: [
@@ -26,7 +26,7 @@ test("renders an effect/sql module", async () => {
           nullable: false,
           pgType: "uuid",
           tsType: "string",
-          schema: "Schema.String.check(Schema.isUUID())",
+          schema: "Schema.String.check(Schema.isGUID())",
         },
         {
           name: "email",

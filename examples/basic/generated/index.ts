@@ -14,12 +14,12 @@ import { SqlClient, SqlSchema } from "effect/sql";
  * ```
  */
 export const CreateUserParamsSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
 });
 export type CreateUserParams = Schema.Schema.Type<typeof CreateUserParamsSchema>;
 export const CreateUserResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
   created_at: Schema.Date,
 });
@@ -45,11 +45,11 @@ export const createUser = SqlSchema.findOne({
  * ```
  */
 export const GetUserParamsSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
 });
 export type GetUserParams = Schema.Schema.Type<typeof GetUserParamsSchema>;
 export const GetUserResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
   created_at: Schema.Date,
 });
@@ -76,7 +76,7 @@ export const getUser = SqlSchema.findOne({
 export const ListUsersParamsSchema = Schema.Struct({});
 export type ListUsersParams = Schema.Schema.Type<typeof ListUsersParamsSchema>;
 export const ListUsersResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
   created_at: Schema.Date,
 });
@@ -103,11 +103,11 @@ export const listUsers = SqlSchema.findAll({
  */
 export const UpdateUserParamsSchema = Schema.Struct({
   email: Schema.String,
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
 });
 export type UpdateUserParams = Schema.Schema.Type<typeof UpdateUserParamsSchema>;
 export const UpdateUserResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
   created_at: Schema.Date,
 });
@@ -133,7 +133,7 @@ export const updateUser = SqlSchema.findOne({
  * ```
  */
 export const DeleteUserParamsSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
 });
 export type DeleteUserParams = Schema.Schema.Type<typeof DeleteUserParamsSchema>;
 export const deleteUserSql = String.raw`DELETE FROM users

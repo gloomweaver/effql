@@ -103,7 +103,7 @@ WHERE id = @id::uuid;
         nullable: false,
         pgType: "uuid",
         tsType: "string",
-        schema: "Schema.String.check(Schema.isUUID())",
+        schema: "Schema.String.check(Schema.isGUID())",
       },
       {
         name: "email",
@@ -154,7 +154,7 @@ WHERE id = @id::uuid;
       "export type GetUserParams = Schema.Schema.Type<typeof GetUserParamsSchema>;",
     );
     expect(output).toContain(
-      "export const GetUserResultSchema = Schema.Struct({\n  id: Schema.String.check(Schema.isUUID()),",
+      "export const GetUserResultSchema = Schema.Struct({\n  id: Schema.String.check(Schema.isGUID()),",
     );
     expect(output).toContain("bio: Schema.NullOr(Schema.String)");
     expect(output).toContain("tags: Schema.Array(Schema.String)");

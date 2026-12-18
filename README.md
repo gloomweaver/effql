@@ -142,7 +142,7 @@ Generated modules export:
 
 ```ts
 export const CreateUserResultSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
   email: Schema.String,
   created_at: Schema.Date,
 });

@@ -21,7 +21,7 @@ import {
 } from "../generated/index.ts";
 
 const UserIdParams = {
-  id: Schema.String.check(Schema.isUUID()),
+  id: Schema.String.check(Schema.isGUID()),
 };
 
 const CreateUserPayloadSchema = Schema.Struct({
