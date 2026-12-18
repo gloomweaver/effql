@@ -7,6 +7,7 @@ pub mod generator;
 pub mod init;
 pub mod migrations;
 pub mod query;
+pub mod sqlinfo;
 pub mod types;
 
 use std::path::{Path, PathBuf};

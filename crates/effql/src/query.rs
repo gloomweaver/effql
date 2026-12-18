@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::config::ResolvedConfig;
-use crate::types::{ParsedParameter, ParsedQuery, QueryMode};
+use crate::types::{NullabilityOverride, ParsedParameter, ParsedQuery, QueryMode};
 
 pub fn load_queries(config: &ResolvedConfig) -> Result<Vec<ParsedQuery>> {
     let mut files = Vec::new();
@@ -135,6 +135,7 @@ fn parse_query(source_file: &Path, header: &Header, body: &str) -> Result<Parsed
         sql: lexed.sql.trim().to_owned(),
         normalized_sql: lexed.normalized.trim().to_owned(),
         params: lexed.params,
+        nullability: lexed.nullability,
     })
 }
 
@@ -142,13 +143,14 @@ struct Lexed {
     sql: String,
     normalized: String,
     params: Vec<ParsedParameter>,
+    nullability: Vec<NullabilityOverride>,
 }
 
 #[derive(Clone, Copy)]
 enum State {
     Normal,
     SingleQuote { backslash_escapes: bool },
-    DoubleQuote,
+    DoubleQuote { start: usize },
     LineComment,
     BlockComment { depth: usize },
 }
@@ -170,6 +172,7 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
     let mut state = State::Normal;
     let mut normalized = String::with_capacity(body.len());
     let mut params: Vec<ParsedParameter> = Vec::new();
+    let mut nullability: Vec<NullabilityOverride> = Vec::new();
     let mut copied = 0; // bytes of `body` already appended to `normalized`
     let mut end: Option<usize> = None; // offset of the terminating `;`
     let mut i = 0;
@@ -209,7 +212,7 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
                         i += 1;
                     }
                     b'"' => {
-                        state = State::DoubleQuote;
+                        state = State::DoubleQuote { start: i };
                         i += 1;
                     }
                     b'-' if bytes.get(i + 1) == Some(&b'-') => {
@@ -286,11 +289,26 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
                     i += 1;
                 }
             }
-            State::DoubleQuote => {
+            State::DoubleQuote { start } => {
                 if c == b'"' {
                     if bytes.get(i + 1) == Some(&b'"') {
                         i += 2;
                     } else {
+                        // `AS "bio?"` / `AS "id!"` override nullability; the
+                        // suffix is dropped from the SQL that runs.
+                        let ident = &body[start + 1..i];
+                        if end.is_none()
+                            && ident.len() > 1
+                            && let Some(suffix @ (b'?' | b'!')) = ident.bytes().last()
+                        {
+                            let name = ident[..ident.len() - 1].replace("\"\"", "\"");
+                            normalized.push_str(&body[copied..i - 1]);
+                            copied = i;
+                            nullability.push(NullabilityOverride {
+                                column: name,
+                                nullable: suffix == b'?',
+                            });
+                        }
                         state = State::Normal;
                         i += 1;
                     }
@@ -324,7 +342,7 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
 
     match state {
         State::SingleQuote { .. } => return Err("unterminated string literal".to_owned()),
-        State::DoubleQuote => return Err("unterminated quoted identifier".to_owned()),
+        State::DoubleQuote { .. } => return Err("unterminated quoted identifier".to_owned()),
         State::BlockComment { .. } => return Err("unterminated block comment".to_owned()),
         State::Normal | State::LineComment => {}
     }
@@ -339,6 +357,7 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
         sql,
         normalized,
         params,
+        nullability,
     })
 }
 
@@ -433,6 +452,37 @@ WHERE tags @> @tags AND tags <@ @tags AND email = 'a@b.com' AND x = $1;"#,
         );
         assert!(q.normalized_sql.contains("tags @> $1 AND tags <@ $1"));
         assert!(q.normalized_sql.contains("'a@b.com'"));
+    }
+
+    #[test]
+    fn strips_nullability_suffixes_from_aliases() {
+        let queries = parse(
+            "-- name: Q :many\nSELECT p.bio AS \"bio!\", u.id AS \"id?\", \"a\"\"b\" AS \"x\"\"y?\", '\"no?\"' FROM t",
+        )
+        .unwrap();
+        let q = &queries[0];
+        assert_eq!(
+            q.normalized_sql,
+            "SELECT p.bio AS \"bio\", u.id AS \"id\", \"a\"\"b\" AS \"x\"\"y\", '\"no?\"' FROM t"
+        );
+        assert!(q.sql.contains("\"bio!\""));
+        assert_eq!(
+            q.nullability,
+            vec![
+                NullabilityOverride {
+                    column: "bio".into(),
+                    nullable: false
+                },
+                NullabilityOverride {
+                    column: "id".into(),
+                    nullable: true
+                },
+                NullabilityOverride {
+                    column: "x\"y".into(),
+                    nullable: true
+                },
+            ]
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ description = "sqlc-style TypeScript code generation for Effect SQL using Postgr
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 glob = "0.3.4"
+pg_query = "18.1"
 postgres = "0.19.15"
 rustls = { version = "0.23", default-features = false, features = [
   "ring",

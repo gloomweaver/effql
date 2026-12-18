@@ -39,6 +39,16 @@ pub struct ParsedQuery {
     /// SQL with `@param` replaced by `$n` placeholders.
     pub normalized_sql: String,
     pub params: Vec<ParsedParameter>,
+    /// Columns whose nullability the query forces with `AS "name?"` / `AS "name!"`.
+    pub nullability: Vec<NullabilityOverride>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NullabilityOverride {
+    /// Column name with the suffix removed.
+    pub column: String,
+    /// `true` for `?`, `false` for `!`.
+    pub nullable: bool,
 }
 
 impl ParsedQuery {

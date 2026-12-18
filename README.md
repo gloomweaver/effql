@@ -122,6 +122,25 @@ export const createUser = SqlSchema.findOne({
 
 `effql check` compares byte for byte, so exclude the output directory from your formatter.
 
+## Nullability
+
+A result field is `Schema.NullOr(...)` unless effql can prove it is never NULL:
+
+- a column of a table is non-null when it is declared `NOT NULL`, unless its table is on the nullable side of an outer join (the right side of `LEFT JOIN`, the left side of `RIGHT JOIN`, both sides of `FULL JOIN`, and anything nested inside them)
+- `count(...)`, `exists (...)`, `IS [NOT] NULL` tests, literals, `now()` and `CURRENT_*`, `coalesce(...)` with a non-null argument, and `CASE` with non-null branches and an `ELSE` are non-null
+- every other expression is nullable
+
+The join analysis uses the real Postgres parser (pg_query), so it follows aliases, `*`, `alias.*` and `RETURNING` lists.
+
+When effql cannot see it, override a column with a quoted alias suffix: `!` forces non-null, `?` forces nullable. The suffix is removed from the SQL that runs and from the field name:
+
+```sql
+-- name: ProfilesWithBio :many
+SELECT u.id, p.bio AS "bio!"          -- WHERE filters out missing profiles
+FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+WHERE p.user_id IS NOT NULL;
+```
+
 ## Schema drift in CI
 
 Set `migrations` to a directory of plain SQL migrations named like the Effect `Migrator` expects, `<id>_<name>.sql` (for example `0001_create_users.sql`). `effql generate` and `effql check` then build the schema from those files instead of trusting whatever is in `db.url`:
@@ -209,7 +228,7 @@ This is an early **Postgres-only** release.
 Known limitations:
 
 - generation requires a live database connection
-- nullability inference is conservative: expressions are nullable, and columns from the nullable side of an outer join are not yet detected
+- nullability does not follow `WHERE` filters, subqueries in `FROM` or CTEs; use `AS "col!"` there
 - output is a single generated module per config
 
 ## Repository layout

@@ -182,13 +182,7 @@ WHERE id = @id;
     assert_eq!(analyzed[2].fields, user_fields);
     assert_eq!(
         analyzed[3].fields,
-        vec![field(
-            "total",
-            true,
-            "int8",
-            "bigint | null",
-            "Schema.NullOr(Schema.BigInt)"
-        )]
+        vec![field("total", false, "int8", "bigint", "Schema.BigInt")]
     );
     assert!(analyzed[4].fields.is_empty());
 
@@ -402,4 +396,98 @@ fn reports_the_failing_migration() {
     assert!(error.contains("0001_create_users.sql failed"), "{error}");
     assert!(error.contains("line 2"), "{error}");
     assert_eq!(shadow_databases(&admin_url), 0, "scratch databases leaked");
+}
+
+const PROFILES: &str = "
+CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL);
+CREATE TABLE profiles (
+  user_id uuid NOT NULL REFERENCES users (id),
+  bio text NOT NULL,
+  website text
+);
+";
+
+fn nullability(fixture: &Fixture) -> Vec<Vec<(String, bool)>> {
+    fixture
+        .analyze()
+        .unwrap()
+        .into_iter()
+        .map(|q| q.fields.into_iter().map(|f| (f.name, f.nullable)).collect())
+        .collect()
+}
+
+fn cols(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+    list.iter().map(|(n, b)| ((*n).to_owned(), *b)).collect()
+}
+
+#[test]
+fn infers_nullability_from_outer_joins_and_expressions() {
+    let Some(fixture) = Fixture::new(
+        PROFILES,
+        r#"-- name: Qualified :many
+SELECT u.id, u.email, p.bio, p.website FROM users u LEFT JOIN profiles p ON p.user_id = u.id;
+
+-- name: Unqualified :many
+SELECT email, bio FROM users LEFT JOIN profiles ON user_id = id;
+
+-- name: Star :many
+SELECT * FROM users u LEFT OUTER JOIN profiles p ON p.user_id = u.id;
+
+-- name: RightJoin :many
+SELECT u.email, p.bio FROM users u RIGHT JOIN profiles p ON p.user_id = u.id;
+
+-- name: Inner :many
+SELECT u.email, p.bio FROM users u JOIN profiles p ON p.user_id = u.id;
+
+-- name: Expressions :one
+SELECT count(*) AS total, coalesce(max(email), '') AS last, max(email) AS maybe_last,
+  exists(SELECT 1 FROM profiles) AS any, 1 AS one
+FROM users;
+
+-- name: Overrides :many
+SELECT u.email AS "email?", p.bio AS "bio!", p.website
+FROM users u LEFT JOIN profiles p ON p.user_id = u.id;
+"#,
+    ) else {
+        return;
+    };
+
+    assert_eq!(
+        nullability(&fixture),
+        vec![
+            cols(&[
+                ("id", false),
+                ("email", false),
+                ("bio", true),
+                ("website", true)
+            ]),
+            cols(&[("email", false), ("bio", true)]),
+            cols(&[
+                ("id", false),
+                ("email", false),
+                ("user_id", true),
+                ("bio", true),
+                ("website", true)
+            ]),
+            cols(&[("email", true), ("bio", false)]),
+            cols(&[("email", false), ("bio", false)]),
+            cols(&[
+                ("total", false),
+                ("last", false),
+                ("maybe_last", true),
+                ("any", false),
+                ("one", false)
+            ]),
+            cols(&[("email", true), ("bio", false), ("website", true)]),
+        ]
+    );
+
+    // The override suffix is not part of the SQL that runs.
+    let result = effql::generate(fixture.path(), None, None).unwrap();
+    let output = std::fs::read_to_string(&result.out_file).unwrap();
+    assert!(
+        output.contains(r#"String.raw`SELECT u.email AS "email", p.bio AS "bio", p.website"#),
+        "{output}"
+    );
+    assert!(output.contains("  bio: Schema.String,"), "{output}");
 }

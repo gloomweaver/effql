@@ -13,6 +13,7 @@ use postgres::error::DbError;
 use postgres::types::{Kind, Type};
 
 use crate::config::ResolvedConfig;
+use crate::sqlinfo::{self, Target};
 use crate::types::{
     AnalyzedField, AnalyzedParameter, AnalyzedQuery, ParsedQuery, QueryMode, TsType,
 };
@@ -104,17 +105,29 @@ fn analyze_query(
         .filter(|(table, column)| *table > 0 && *column > 0)
         .collect();
     let not_null = load_not_null(client, &origins)?;
+    let joins = JoinNullability::load(client, &query.normalized_sql, columns.len())?;
 
     let fields = columns
         .iter()
-        .map(|column| {
+        .enumerate()
+        .map(|(index, column)| {
             let mapped = map_type(column.type_(), &config.types);
-            let nullable = match (column.table_oid(), column.column_id()) {
-                (Some(table), Some(col)) if table > 0 && col > 0 => {
-                    !not_null.get(&(table, col)).copied().unwrap_or(false)
-                }
-                _ => true,
+            let origin = match (column.table_oid(), column.column_id()) {
+                (Some(table), Some(col)) if table > 0 && col > 0 => Some((table, col)),
+                _ => None,
             };
+            let mut nullable = match origin {
+                Some(key) => !not_null.get(&key).copied().unwrap_or(false),
+                None => true,
+            };
+            match joins.column(index, origin.map(|(table, _)| table)) {
+                ColumnSource::NullableSide => nullable = true,
+                ColumnSource::NonNullExpr => nullable = false,
+                ColumnSource::Unknown => {}
+            }
+            if let Some(forced) = query.nullability.iter().find(|o| o.column == column.name()) {
+                nullable = forced.nullable;
+            }
 
             AnalyzedField {
                 name: column.name().to_owned(),
@@ -175,6 +188,138 @@ fn format_db_error(db: &DbError) -> String {
         message.push_str(&format!("\n  hint: {hint}"));
     }
     message
+}
+
+/// What the parse tree adds to Describe: which result columns come from the
+/// nullable side of an outer join, and which expressions can never be NULL.
+struct JoinNullability {
+    /// Per result column, when the target list could be lined up with it.
+    positional: Option<Vec<Source>>,
+    /// Relation OIDs that appear on the nullable side of some outer join.
+    nullable_relations: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Entry(usize),
+    /// A column from a range entry on the nullable side of an outer join.
+    NullableEntry,
+    UnknownEntry,
+    Expr {
+        non_null: bool,
+    },
+}
+
+enum ColumnSource {
+    NullableSide,
+    NonNullExpr,
+    Unknown,
+}
+
+impl JoinNullability {
+    fn load(client: &mut Client, sql: &str, column_count: usize) -> Result<Self> {
+        let Some(info) = sqlinfo::analyze(sql) else {
+            return Ok(Self {
+                positional: None,
+                nullable_relations: Vec::new(),
+            });
+        };
+
+        let relations = resolve_relations(client, &info.range)?;
+        let nullable_relations = info
+            .range
+            .iter()
+            .zip(&relations)
+            .filter(|(entry, _)| entry.nullable)
+            .filter_map(|(_, relation)| relation.map(|(oid, _)| oid))
+            .collect();
+
+        let positional = info.targets.and_then(|targets| {
+            let mut sources = Vec::new();
+            for target in targets {
+                match target {
+                    Target::Star(entries) => {
+                        for entry in entries {
+                            let (_, count) = relations[entry]?;
+                            sources.extend(std::iter::repeat_n(Source::Entry(entry), count));
+                        }
+                    }
+                    Target::Column {
+                        entry: Some(entry), ..
+                    } => sources.push(Source::Entry(entry)),
+                    Target::Column { entry: None, .. } => sources.push(Source::UnknownEntry),
+                    Target::Expr { non_null } => sources.push(Source::Expr { non_null }),
+                }
+            }
+            (sources.len() == column_count).then_some(sources)
+        });
+
+        let nullable_entries: Vec<bool> = info.range.iter().map(|entry| entry.nullable).collect();
+        Ok(Self {
+            positional: positional.map(|sources| {
+                sources
+                    .into_iter()
+                    .map(|source| match source {
+                        Source::Entry(entry) if nullable_entries[entry] => Source::NullableEntry,
+                        other => other,
+                    })
+                    .collect()
+            }),
+            nullable_relations,
+        })
+    }
+
+    fn column(&self, index: usize, table: Option<u32>) -> ColumnSource {
+        let by_relation = || match table {
+            Some(table) if self.nullable_relations.contains(&table) => ColumnSource::NullableSide,
+            _ => ColumnSource::Unknown,
+        };
+        match self.positional.as_ref().and_then(|p| p.get(index)) {
+            Some(Source::NullableEntry) => ColumnSource::NullableSide,
+            Some(Source::Entry(_)) => ColumnSource::Unknown,
+            Some(Source::Expr { non_null: true }) => ColumnSource::NonNullExpr,
+            Some(Source::Expr { non_null: false }) => ColumnSource::Unknown,
+            Some(Source::UnknownEntry) | None => by_relation(),
+        }
+    }
+}
+
+/// OID and user column count of each range entry that is a table or view.
+fn resolve_relations(
+    client: &mut Client,
+    range: &[sqlinfo::RangeEntry],
+) -> Result<Vec<Option<(u32, usize)>>> {
+    let names: Vec<String> = range
+        .iter()
+        .map(|entry| {
+            entry
+                .relation
+                .as_ref()
+                .map(sqlinfo::Relation::qualified)
+                .unwrap_or_default()
+        })
+        .collect();
+    if names.iter().all(String::is_empty) {
+        return Ok(vec![None; range.len()]);
+    }
+
+    let rows = client
+        .query(
+            "SELECT r.i::int4, c.oid,
+                    (SELECT count(*)::int4 FROM pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+             FROM unnest($1::text[]) WITH ORDINALITY AS r(name, i)
+             JOIN pg_class c ON r.name <> '' AND c.oid = to_regclass(r.name)",
+            &[&names],
+        )
+        .context("Could not resolve the tables in a query")?;
+
+    let mut resolved = vec![None; range.len()];
+    for row in rows {
+        let index = row.get::<_, i32>(0) as usize - 1;
+        resolved[index] = Some((row.get::<_, u32>(1), row.get::<_, i32>(2) as usize));
+    }
+    Ok(resolved)
 }
 
 /// `attnotnull` for each (table OID, column number) a result column came from.
