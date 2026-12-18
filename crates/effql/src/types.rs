@@ -87,7 +87,9 @@ pub struct AnalyzedQuery {
     pub mode: QueryMode,
     pub source_file: PathBuf,
     pub sql: String,
-    pub normalized_sql: String,
+    /// The SQL the generated code runs: the normalized query, wrapped when
+    /// some result columns need converting for the driver.
+    pub runtime_sql: String,
     pub params: Vec<AnalyzedParameter>,
     pub fields: Vec<AnalyzedField>,
 }

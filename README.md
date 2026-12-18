@@ -124,6 +124,33 @@ export const createUser = SqlSchema.findOne({
 
 `effql check` compares byte for byte, so exclude the output directory from your formatter.
 
+## Type mapping
+
+Schemas match what `@effect/sql-pg` 4 returns. That driver reads every result column in the binary format and has codecs only for built-in types, so for anything else effql has Postgres convert the column in the SQL it emits: extension and other non-built-in types come back as `::text`, arrays of enums or extension types as `::text[]`, and composite types as `to_jsonb(...)`. The query is wrapped as `WITH effql_result AS (<your query>) SELECT ... FROM effql_result` only when one of its columns needs this.
+
+| Postgres                                                                                          | Result                                                                                                            | Parameter                                                |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `int2`, `int4`, `float4`, `float8`, `oid`                                                         | `Schema.Number`                                                                                                   | same                                                     |
+| `int8`, `time`                                                                                    | `Schema.BigInt`                                                                                                   | same                                                     |
+| `numeric`, `text`, `varchar`, `char`, `name`, `date`, `timetz`, `inet`, `cidr`                    | `Schema.String`                                                                                                   | same                                                     |
+| `uuid`                                                                                            | `Schema.String.check(Schema.isGUID())`                                                                            | same                                                     |
+| `bool`                                                                                            | `Schema.Boolean`                                                                                                  | same                                                     |
+| `timestamp`, `timestamptz`                                                                        | `Schema.Date`                                                                                                     | same                                                     |
+| `bytea`                                                                                           | `Schema.Uint8Array`                                                                                               | same                                                     |
+| `json`, `jsonb`                                                                                   | `Schema.Json`                                                                                                     | `Schema.fromJsonString(Schema.Json)` (sent as JSON text) |
+| `interval`                                                                                        | `Schema.Struct({ months, days, microseconds: BigInt })`                                                           | same                                                     |
+| built-in ranges and multiranges                                                                   | `Schema.Struct({ lower, upper, lowerInclusive, upperInclusive, empty })` (array for multiranges)                  | `Schema.String` (range literal such as `"[1,10)"`)       |
+| enums                                                                                             | `Schema.Literals([...])`                                                                                          | same                                                     |
+| arrays                                                                                            | `Schema.Array(element)`                                                                                           | same                                                     |
+| domains                                                                                           | their base type                                                                                                   | same                                                     |
+| pgvector `vector`, `halfvec`                                                                      | `Schema.fromJsonString(Schema.Array(Schema.Number))`                                                              | same (sent as `"[1,2,3]"`)                               |
+| composite types                                                                                   | `Schema.Struct` of the fields' JSON forms (numbers, strings, booleans, nested structs; timestamps as ISO strings) | `Schema.String` (row literal)                            |
+| anything else: `ltree`, `hstore`, `citext`, PostGIS `geometry`, `money`, `point`, `tsvector`, ... | `Schema.String` (the type's text form)                                                                            | `Schema.String`                                          |
+
+Parameters that are plain strings are sent untyped, so Postgres parses them with the parameter type's own input function; that is why text forms work for extension types. For PostGIS, select `ST_AsGeoJSON(geom)` to get JSON instead of hex EWKB.
+
+`[types.<name>]` in the config replaces the mapping for a type name (for results of converted types, the schema receives the text form).
+
 ## Nullability
 
 A result field is `Schema.NullOr(...)` unless effql can prove it is never NULL:

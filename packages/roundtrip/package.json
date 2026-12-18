@@ -1,0 +1,18 @@
+{
+  "name": "@effql/roundtrip",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Generates code with the effql binary and decodes real Postgres rows with it",
+  "type": "module",
+  "scripts": {
+    "test": "vp test",
+    "check": "vp check"
+  },
+  "devDependencies": {
+    "@effect/sql-pg": "catalog:",
+    "@types/node": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

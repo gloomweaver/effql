@@ -80,7 +80,7 @@ fn render_query_block(query: &AnalyzedQuery) -> String {
 
     lines.push(format!(
         "export const {sql_name} = {};",
-        quote_template_string(&query.normalized_sql)
+        quote_template_string(&query.runtime_sql)
     ));
 
     let args = if bindings.is_empty() {
@@ -211,7 +211,7 @@ mod tests {
             mode: QueryMode::One,
             source_file: PathBuf::from("/repo/users.sql"),
             sql: "SELECT id, email FROM users WHERE id = @id::uuid".into(),
-            normalized_sql: "SELECT id, email FROM users WHERE id = $1::uuid".into(),
+            runtime_sql: "SELECT id, email FROM users WHERE id = $1::uuid".into(),
             params: vec![AnalyzedParameter {
                 name: "id".into(),
                 index: 1,
@@ -250,7 +250,7 @@ mod tests {
             mode: QueryMode::Exec,
             source_file: PathBuf::from("/repo/q.sql"),
             sql: "SELECT `x` AS \"my col\", '${y}'".into(),
-            normalized_sql: "SELECT `x` AS \"my col\", '${y}'".into(),
+            runtime_sql: "SELECT `x` AS \"my col\", '${y}'".into(),
             params: vec![],
             fields: vec![],
         }]);
