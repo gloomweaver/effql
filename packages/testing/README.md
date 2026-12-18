@@ -39,17 +39,17 @@ An in-memory [PGlite](https://pglite.dev) database (Postgres compiled to WASM). 
 
 ### `TestDatabase.layerPg(options)`
 
-Creates a schema with a random name (`effql_test_<hex>`) on a real Postgres server, sets the client's `search_path` to it (then `public`, for extensions), runs the migrations and provides `PgClient` and `SqlClient`. The schema is dropped with `CASCADE` when the Layer closes. Parallel tests can share one server. Needs `@effect/sql-pg`.
+Creates a schema with a random name (`effql_test_<hex>`) on a real Postgres server, sets the client's `search_path` to it alone, runs the migrations and provides `PgClient` and `SqlClient`. The schema is dropped with `CASCADE` when the Layer closes. Parallel tests can share one server. Needs `@effect/sql-pg`.
 
 | Option               | Default                                         |
 | -------------------- | ----------------------------------------------- |
 | `url`                | `EFFQL_TEST_DATABASE_URL`, then `DATABASE_URL`  |
 | `schemaPrefix`       | `effql_test`                                    |
-| `fallbackSearchPath` | `["public"]`                                    |
+| `fallbackSearchPath` | `[]` (e.g. `["public"]` for extensions there)   |
 | `keepSchema`         | `false` (set `true` to inspect it after a test) |
 | `client`             | extra `PgClient.make` pool settings             |
 
-Migrations must use unqualified names (`users`, not `public.users`) so they land in the test schema.
+Migrations must use unqualified names (`users`, not `public.users`) so they land in the test schema. Tables that already exist in `public` (say, from local development) are invisible to the test. If you add `public` to `fallbackSearchPath` for an extension, an unqualified name that doesn't exist in the test schema yet can resolve to `public`, so keep it off unless you need it.
 
 ### Shared options
 

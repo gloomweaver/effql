@@ -3,7 +3,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { TestDatabase } from "../src/index.ts";
 import { countUsers, insertUser, migrations } from "./fixtures.ts";
 
@@ -86,6 +86,84 @@ describe.skipIf(url === undefined)("TestDatabase.layerPg", () => {
     } finally {
       process.env.EFFQL_TEST_DATABASE_URL = previous.a;
       if (previous.b !== undefined) process.env.DATABASE_URL = previous.b;
+    }
+  });
+
+  describe("with tables of the same names already in public", () => {
+    // Regression: the migrations table in public (e.g. from local development)
+    // made the Migrator skip migrations, and unqualified names leaked to public.
+    // Only create (and later drop) what isn't there already, to leave a
+    // developer's real tables alone.
+    const created: Array<string> = [];
+    const admin = TestDatabase.layerPg({ url, fallbackSearchPath: ["public"] });
+    const onPublic = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql.unsafe("SET search_path TO public").unprepared;
+          return yield* effect;
+        }).pipe(Effect.provide(admin)),
+      );
+    const publicHas = (table: string) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows =
+          yield* sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = ${table}`;
+        return rows.length > 0;
+      });
+
+    beforeAll(() =>
+      onPublic(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          if (!(yield* publicHas("effect_sql_migrations"))) {
+            yield* sql.unsafe(`
+              CREATE TABLE public.effect_sql_migrations (
+                migration_id integer PRIMARY KEY,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                name text NOT NULL
+              )`).unprepared;
+            yield* sql.unsafe(
+              `INSERT INTO public.effect_sql_migrations (migration_id, name) VALUES (1, 'users'), (2, 'posts')`,
+            ).unprepared;
+            created.push("effect_sql_migrations");
+          }
+          if (!(yield* publicHas("users"))) {
+            // Deliberately incompatible with the test migrations: no primary key.
+            yield* sql.unsafe("CREATE TABLE public.users (id integer)").unprepared;
+            created.push("users");
+          }
+        }),
+      ),
+    );
+
+    afterAll(() =>
+      onPublic(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          for (const table of created) {
+            yield* sql.unsafe(`DROP TABLE public."${table}" CASCADE`).unprepared;
+          }
+        }),
+      ),
+    );
+
+    for (const fallbackSearchPath of [undefined, ["public"]]) {
+      test(`still runs every migration in the test schema (fallbackSearchPath: ${JSON.stringify(fallbackSearchPath)})`, async () => {
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* insertUser("a@example.com");
+            const posts = yield* sql<{ readonly schema: string }>`
+              SELECT schemaname AS schema FROM pg_tables
+              WHERE tablename = 'posts' AND schemaname = current_schema()`;
+            const applied = yield* sql<{ readonly n: number }>`
+              SELECT count(*)::int AS n FROM ${sql(`${yield* currentSchema}.effect_sql_migrations`)}`;
+            return { users: yield* countUsers, posts: posts.length, applied: applied[0]!.n };
+          }).pipe(Effect.provide(TestDatabase.layerPg({ url, migrations, fallbackSearchPath }))),
+        );
+        expect(result).toEqual({ users: 1, posts: 1, applied: 2 });
+      });
     }
   });
 });

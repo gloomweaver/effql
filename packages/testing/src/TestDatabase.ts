@@ -61,8 +61,10 @@ export interface PgOptions<R = never> extends MigrationOptions<R> {
   /** Prefix of the random schema name. Default `effql_test`. */
   readonly schemaPrefix?: string | undefined;
   /**
-   * Schemas searched after the test schema, so extensions and shared objects
-   * that live there keep resolving. Default `["public"]`.
+   * Schemas searched after the test schema, for extensions or shared objects
+   * that live there, e.g. `["public"]`. Default `[]`, so only the test schema
+   * and `pg_catalog` are visible: an unqualified name in a migration or test
+   * can never reach a table in `public`.
    */
   readonly fallbackSearchPath?: ReadonlyArray<string> | undefined;
   /** Keep the schema after the Layer closes, to inspect it by hand. Default `false`. */
@@ -91,6 +93,8 @@ export class TestDatabaseError extends Data.TaggedError("TestDatabaseError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
+
+const defaultMigrationsTable = "effect_sql_migrations";
 
 const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -199,44 +203,53 @@ export const layerPg = <R = never>(
   R
 > =>
   Layer.unwrap(
-    importPeer("@effect/sql-pg", () => import("@effect/sql-pg/PgClient")).pipe(
-      Effect.map((PgClient) => {
-        const client = PgClient.layerFrom(
-          Effect.gen(function* () {
-            const url = yield* resolveUrl(options.url);
-            const prefix = options.schemaPrefix ?? "effql_test";
-            if (!identifierPattern.test(prefix)) {
-              return yield* new TestDatabaseError({
-                message: `schemaPrefix must be a plain SQL identifier, got ${JSON.stringify(prefix)}`,
-              });
-            }
-            const schema = randomSchemaName(prefix);
+    Effect.gen(function* () {
+      const PgClient = yield* importPeer("@effect/sql-pg", () => import("@effect/sql-pg/PgClient"));
+      const prefix = options.schemaPrefix ?? "effql_test";
+      if (!identifierPattern.test(prefix)) {
+        return yield* new TestDatabaseError({
+          message: `schemaPrefix must be a plain SQL identifier, got ${JSON.stringify(prefix)}`,
+        });
+      }
+      // Named here, once per build of the Layer, so the migrations below can
+      // pin their bookkeeping table to it.
+      const schema = randomSchemaName(prefix);
 
-            // A one-connection admin client owns the schema's lifetime. It is
-            // acquired first, so it closes last, after the DROP has run.
-            const admin = yield* PgClient.make({ ...options.client, url, maxConnections: 1 });
-            yield* admin.unsafe(`CREATE SCHEMA ${quoteIdent(schema)}`).unprepared;
-            if (options.keepSchema !== true) {
-              yield* Effect.addFinalizer(() =>
-                admin
-                  .unsafe(`DROP SCHEMA IF EXISTS ${quoteIdent(schema)} CASCADE`)
-                  .unprepared.pipe(Effect.ignore),
-              );
-            }
+      const client = PgClient.layerFrom(
+        Effect.gen(function* () {
+          const url = yield* resolveUrl(options.url);
 
-            const searchPath = [schema, ...(options.fallbackSearchPath ?? ["public"])]
-              .map(quoteIdent)
-              .join(", ");
-            return yield* PgClient.make({
-              ...options.client,
-              url,
-              startupParameters: { ...options.client?.startupParameters, search_path: searchPath },
-            });
-          }),
-        );
-        return Layer.provideMerge(layerMigrations(options), client);
-      }),
-    ),
+          // A one-connection admin client owns the schema's lifetime. It is
+          // acquired first, so it closes last, after the DROP has run.
+          const admin = yield* PgClient.make({ ...options.client, url, maxConnections: 1 });
+          yield* admin.unsafe(`CREATE SCHEMA ${quoteIdent(schema)}`).unprepared;
+          if (options.keepSchema !== true) {
+            yield* Effect.addFinalizer(() =>
+              admin
+                .unsafe(`DROP SCHEMA IF EXISTS ${quoteIdent(schema)} CASCADE`)
+                .unprepared.pipe(Effect.ignore),
+            );
+          }
+
+          const searchPath = [schema, ...(options.fallbackSearchPath ?? [])]
+            .map(quoteIdent)
+            .join(", ");
+          return yield* PgClient.make({
+            ...options.client,
+            url,
+            startupParameters: { ...options.client?.startupParameters, search_path: searchPath },
+          });
+        }),
+      );
+
+      // Qualify the migrations table with the test schema. The Migrator looks
+      // it up with to_regclass, which follows search_path, so an unqualified
+      // name could pick up a migrations table in a fallback schema and skip
+      // migrations that never ran here.
+      const table = options.migrationsTable ?? defaultMigrationsTable;
+      const migrationsTable = table.includes(".") ? table : `${schema}.${table}`;
+      return Layer.provideMerge(layerMigrations({ ...options, migrationsTable }), client);
+    }),
   );
 
 /**
@@ -277,7 +290,7 @@ export const truncateAll = (
     const rows = yield* sql<{ readonly tablename: string }>`
       SELECT tablename FROM pg_catalog.pg_tables
       WHERE schemaname = current_schema()
-        AND tablename <> ${options.migrationsTable ?? "effect_sql_migrations"}
+        AND tablename <> ${options.migrationsTable ?? defaultMigrationsTable}
     `.withoutTransform;
     if (rows.length === 0) return;
     const tables = rows.map((row) => quoteIdent(row.tablename)).join(", ");
