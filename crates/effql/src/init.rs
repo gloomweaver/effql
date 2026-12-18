@@ -83,7 +83,7 @@ mod tests {
             crate::config::parse_config(&result.config_file, &render_toml_config(), &|_| None)
                 .unwrap();
         assert_eq!(
-            config.db_url,
+            config.db_url().unwrap(),
             "postgres://postgres:postgres@127.0.0.1:5432/postgres"
         );
 

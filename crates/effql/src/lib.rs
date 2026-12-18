@@ -1,8 +1,10 @@
 //! effql: sqlc-style TypeScript code generation for Effect SQL.
 
 pub mod analyze;
+pub mod cache;
 pub mod config;
 pub mod db;
+pub mod describe;
 pub mod generator;
 pub mod init;
 pub mod migrations;
@@ -15,7 +17,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::config::ResolvedConfig;
-use crate::types::{AnalyzedQuery, ParsedQuery};
+use crate::describe::Described;
+use crate::types::ParsedQuery;
 
 /// Where the schema used for analysis comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,15 +27,25 @@ pub enum SchemaSource {
     Database,
     /// A scratch database built by running the `migrations` directory.
     Migrations,
+    /// The offline query cache written by `effql prepare`.
+    Cache,
 }
 
 impl SchemaSource {
-    /// `Migrations` when the config has a `migrations` directory, else `Database`.
+    /// `Cache` when `EFFQL_OFFLINE` is set, else `Migrations` when the config
+    /// has a `migrations` directory, else `Database` when `db.url` is set,
+    /// else `Cache`.
     pub fn default_for(config: &ResolvedConfig) -> Self {
-        if config.migrations_dir.is_some() {
+        let offline = std::env::var("EFFQL_OFFLINE")
+            .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        if offline {
+            Self::Cache
+        } else if config.migrations_dir.is_some() {
             Self::Migrations
-        } else {
+        } else if config.has_db_url() {
             Self::Database
+        } else {
+            Self::Cache
         }
     }
 }
@@ -46,39 +59,72 @@ pub struct GenerateResult {
     pub migration_count: usize,
 }
 
-/// Loads config and queries, analyzes them against Postgres and renders the module.
+struct Loaded {
+    config: ResolvedConfig,
+    queries: Vec<ParsedQuery>,
+    described: Vec<Described>,
+    source: SchemaSource,
+    migration_count: usize,
+}
+
+fn load(cwd: &Path, config_file: Option<&Path>, source: Option<SchemaSource>) -> Result<Loaded> {
+    let config = config::load_config(cwd, config_file)?;
+    let source = source.unwrap_or_else(|| SchemaSource::default_for(&config));
+    let queries = query::load_queries(&config)?;
+
+    let (described, migration_count) = match source {
+        SchemaSource::Database => {
+            let mut client = db::connect(config.db_url()?).with_context(|| {
+                format!(
+                    "Could not connect to the database in {}",
+                    config.config_file.display()
+                )
+            })?;
+            (describe::describe_queries(&mut client, &queries)?, 0)
+        }
+        SchemaSource::Migrations => describe_from_migrations(&config, &queries)?,
+        SchemaSource::Cache => (cache::read_all(&config.cache_dir, &queries)?, 0),
+    };
+
+    Ok(Loaded {
+        config,
+        queries,
+        described,
+        source,
+        migration_count,
+    })
+}
+
+/// Loads config and queries, analyzes them and renders the module.
 pub fn render(
     cwd: &Path,
     config_file: Option<&Path>,
     source: Option<SchemaSource>,
 ) -> Result<(GenerateResult, String)> {
-    let config = config::load_config(cwd, config_file)?;
-    let source = source.unwrap_or_else(|| SchemaSource::default_for(&config));
-    let queries = query::load_queries(&config)?;
+    let loaded = load(cwd, config_file, source)?;
+    render_loaded(&loaded)
+}
 
-    let (analyzed, migration_count) = match source {
-        SchemaSource::Database => (analyze::analyze_queries(&config, &queries)?, 0),
-        SchemaSource::Migrations => analyze_from_migrations(&config, &queries)?,
-    };
+fn render_loaded(loaded: &Loaded) -> Result<(GenerateResult, String)> {
+    let analyzed = analyze::analyze_queries(&loaded.config, &loaded.queries, &loaded.described)?;
     let module = generator::render_effect_module(&analyzed);
-
     Ok((
         GenerateResult {
-            config_file: config.config_file.clone(),
-            out_file: generator::out_file(&config.out_dir),
+            config_file: loaded.config.config_file.clone(),
+            out_file: generator::out_file(&loaded.config.out_dir),
             query_count: analyzed.len(),
-            source,
-            migration_count,
+            source: loaded.source,
+            migration_count: loaded.migration_count,
         },
         module,
     ))
 }
 
-/// Builds the schema from migrations in a scratch database and analyzes against it.
-fn analyze_from_migrations(
+/// Builds the schema from migrations in a scratch database and describes against it.
+fn describe_from_migrations(
     config: &ResolvedConfig,
     queries: &[ParsedQuery],
-) -> Result<(Vec<AnalyzedQuery>, usize)> {
+) -> Result<(Vec<Described>, usize)> {
     let Some(dir) = &config.migrations_dir else {
         bail!(
             "--from migrations needs a `migrations` directory in {}",
@@ -86,13 +132,13 @@ fn analyze_from_migrations(
         );
     };
     let migrations = migrations::load_migrations(dir)?;
-    let shadow = migrations::ShadowDatabase::create(&config.shadow_url)?;
+    let shadow = migrations::ShadowDatabase::create(config.shadow_url()?)?;
     let mut client = shadow.connect()?;
     migrations::apply_migrations(&mut client, &migrations)?;
-    let analyzed = analyze::analyze_queries_with(&mut client, config, queries).with_context(
+    let described = describe::describe_queries(&mut client, queries).with_context(
         || "Queries do not match the schema built from migrations; fix the query or the migration",
     )?;
-    Ok((analyzed, migrations.len()))
+    Ok((described, migrations.len()))
 }
 
 pub fn generate(
@@ -108,6 +154,47 @@ pub fn generate(
     Ok(result)
 }
 
+pub struct PrepareResult {
+    pub cache_dir: PathBuf,
+    pub query_count: usize,
+    pub written: usize,
+    pub removed: usize,
+    pub source: SchemaSource,
+    pub migration_count: usize,
+}
+
+/// Describes every query and writes the offline cache.
+pub fn prepare(
+    cwd: &Path,
+    config_file: Option<&Path>,
+    source: Option<SchemaSource>,
+) -> Result<PrepareResult> {
+    if source == Some(SchemaSource::Cache) {
+        bail!(
+            "effql prepare needs a database or migrations; it cannot read from the cache it writes"
+        );
+    }
+    let config = config::load_config(cwd, config_file)?;
+    let source = match source.unwrap_or_else(|| SchemaSource::default_for(&config)) {
+        // EFFQL_OFFLINE or no db.url: prepare still needs a schema.
+        SchemaSource::Cache if config.migrations_dir.is_some() => SchemaSource::Migrations,
+        SchemaSource::Cache => SchemaSource::Database,
+        other => other,
+    };
+    let loaded = load(cwd, config_file, Some(source))?;
+    // Fail on queries that would not generate (for example :one without columns).
+    analyze::analyze_queries(&loaded.config, &loaded.queries, &loaded.described)?;
+    let written = cache::write_all(&loaded.config.cache_dir, &loaded.queries, &loaded.described)?;
+    Ok(PrepareResult {
+        cache_dir: loaded.config.cache_dir.clone(),
+        query_count: loaded.queries.len(),
+        written: written.written,
+        removed: written.removed,
+        source: loaded.source,
+        migration_count: loaded.migration_count,
+    })
+}
+
 pub enum CheckOutcome {
     UpToDate(GenerateResult),
     Stale {
@@ -115,28 +202,42 @@ pub enum CheckOutcome {
         /// Unified diff from the file on disk to the freshly generated module.
         diff: String,
     },
+    /// The module is current but the offline cache is not.
+    StaleCache {
+        result: GenerateResult,
+        problems: Vec<String>,
+    },
 }
 
-/// Regenerates in memory and compares with the file on disk.
+/// Regenerates in memory and compares with the file on disk. When the schema
+/// comes from a database or migrations and the cache directory exists, the
+/// cache must match too.
 pub fn check(
     cwd: &Path,
     config_file: Option<&Path>,
     source: Option<SchemaSource>,
 ) -> Result<CheckOutcome> {
-    let (result, module) = render(cwd, config_file, source)?;
+    let loaded = load(cwd, config_file, source)?;
+    let (result, module) = render_loaded(&loaded)?;
     let current = std::fs::read_to_string(&result.out_file).ok();
-    if current.as_deref() == Some(module.as_str()) {
-        return Ok(CheckOutcome::UpToDate(result));
+    if current.as_deref() != Some(module.as_str()) {
+        let name = result.out_file.display().to_string();
+        let diff = similar::TextDiff::from_lines(current.as_deref().unwrap_or(""), &module)
+            .unified_diff()
+            .context_radius(3)
+            .header(
+                &format!("{name} (committed)"),
+                &format!("{name} (expected)"),
+            )
+            .to_string();
+        return Ok(CheckOutcome::Stale { result, diff });
     }
 
-    let name = result.out_file.display().to_string();
-    let diff = similar::TextDiff::from_lines(current.as_deref().unwrap_or(""), &module)
-        .unified_diff()
-        .context_radius(3)
-        .header(
-            &format!("{name} (committed)"),
-            &format!("{name} (expected)"),
-        )
-        .to_string();
-    Ok(CheckOutcome::Stale { result, diff })
+    if loaded.source != SchemaSource::Cache && loaded.config.cache_dir.is_dir() {
+        let problems = cache::verify(&loaded.config.cache_dir, &loaded.queries, &loaded.described)?;
+        if !problems.is_empty() {
+            return Ok(CheckOutcome::StaleCache { result, problems });
+        }
+    }
+    Ok(CheckOutcome::UpToDate(result))
 }

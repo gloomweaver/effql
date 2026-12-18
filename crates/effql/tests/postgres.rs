@@ -61,7 +61,9 @@ impl Fixture {
     fn analyze(&self) -> anyhow::Result<Vec<effql::types::AnalyzedQuery>> {
         let config = effql::config::load_config(self.path(), None)?;
         let queries = effql::query::load_queries(&config)?;
-        effql::analyze::analyze_queries(&config, &queries)
+        let mut client = effql::db::connect(config.db_url()?)?;
+        let described = effql::describe::describe_queries(&mut client, &queries)?;
+        effql::analyze::analyze_queries(&config, &queries, &described)
     }
 }
 
@@ -363,7 +365,7 @@ fn check_detects_schema_drift_from_migrations() {
                 "{diff}"
             );
         }
-        effql::CheckOutcome::UpToDate(_) => panic!("drift was not detected"),
+        _ => panic!("drift was not detected"),
     }
 
     // A migration that drops a queried column fails analysis outright.
@@ -490,4 +492,93 @@ FROM users u LEFT JOIN profiles p ON p.user_id = u.id;
         "{output}"
     );
     assert!(output.contains("  bio: Schema.String,"), "{output}");
+}
+
+#[test]
+fn prepares_an_offline_cache_and_generates_without_a_database() {
+    let Some(fixture) = Fixture::new(
+        USERS_TABLE,
+        "-- name: GetUser :maybeOne\nSELECT id, email, mood FROM users WHERE id = @id;\n",
+    ) else {
+        return;
+    };
+    let online = effql::generate(fixture.path(), None, None).unwrap();
+    let online_module = std::fs::read_to_string(&online.out_file).unwrap();
+
+    let prepared = effql::prepare(fixture.path(), None, None).unwrap();
+    assert_eq!((prepared.query_count, prepared.written), (1, 1));
+    let files: Vec<_> = std::fs::read_dir(fixture.path().join(".effql"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].starts_with("query-") && files[0].ends_with(".json"));
+
+    // Point db.url at a server that does not exist: offline generation must not connect.
+    let config = fixture.path().join("effql.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let offline_toml = toml
+        .lines()
+        .map(|line| {
+            if line.starts_with("url = ") {
+                "url = \"postgres://nobody@127.0.0.1:1/none\""
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&config, &offline_toml).unwrap();
+    let offline = effql::generate(fixture.path(), None, Some(effql::SchemaSource::Cache)).unwrap();
+    assert_eq!(offline.source, effql::SchemaSource::Cache);
+    assert_eq!(
+        std::fs::read_to_string(&offline.out_file).unwrap(),
+        online_module
+    );
+    assert!(matches!(
+        effql::check(fixture.path(), None, Some(effql::SchemaSource::Cache)).unwrap(),
+        effql::CheckOutcome::UpToDate(_)
+    ));
+
+    // A new query that was never prepared fails offline with a hint.
+    std::fs::write(&config, &toml).unwrap();
+    std::fs::write(
+        fixture.path().join("sql/queries.sql"),
+        "-- name: GetUser :maybeOne\nSELECT id, email, mood FROM users WHERE id = @id;\n\n-- name: CountUsers :one\nSELECT count(*) AS n FROM users;\n",
+    )
+    .unwrap();
+    let error = format!(
+        "{:#}",
+        effql::generate(fixture.path(), None, Some(effql::SchemaSource::Cache))
+            .err()
+            .unwrap()
+    );
+    assert!(
+        error.contains("CountUsers is not in the query cache"),
+        "{error}"
+    );
+
+    // Online check: module regenerated, but the cache was not prepared again.
+    effql::generate(fixture.path(), None, None).unwrap();
+    match effql::check(fixture.path(), None, None).unwrap() {
+        effql::CheckOutcome::StaleCache { problems, .. } => {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].contains("CountUsers"), "{problems:?}");
+        }
+        _ => panic!("stale cache was not detected"),
+    }
+
+    // A schema change makes the cached description stale too.
+    effql::prepare(fixture.path(), None, None).unwrap();
+    let mut client = postgres::Client::connect(&fixture.admin_url, postgres::NoTls).unwrap();
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE {}.users ALTER COLUMN mood SET NOT NULL",
+            fixture.schema
+        ))
+        .unwrap();
+    assert!(matches!(
+        effql::check(fixture.path(), None, None).unwrap(),
+        effql::CheckOutcome::Stale { .. }
+    ));
 }

@@ -15,7 +15,11 @@ pub const CONFIG_NAMES: &[&str] = &["effql.toml", "effql.json"];
 struct UserConfig {
     #[serde(default = "default_dialect")]
     dialect: String,
+    #[serde(default)]
     db: UserDbConfig,
+    /// Directory for the offline query cache written by `effql prepare`.
+    #[serde(default)]
+    cache_dir: Option<String>,
     queries: Vec<String>,
     out_dir: String,
     /// Directory of `<id>_<name>.sql` migrations that define the schema.
@@ -25,10 +29,12 @@ struct UserConfig {
     types: BTreeMap<String, UserTypeOverride>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UserDbConfig {
-    url: String,
+    /// Optional: without it, effql generates from migrations or the offline cache.
+    #[serde(default)]
+    url: Option<String>,
     /// Server where effql may create a scratch database for migrations
     /// (defaults to `url`). Needs the CREATEDB privilege.
     #[serde(default)]
@@ -50,15 +56,72 @@ fn default_dialect() -> String {
 pub struct ResolvedConfig {
     pub root_dir: PathBuf,
     pub config_file: PathBuf,
-    pub db_url: String,
+    /// `db.url`, unless it is missing or resolves to an empty string.
+    db_url: Setting,
     pub query_patterns: Vec<String>,
     pub out_dir: PathBuf,
     /// Migrations directory, when the schema comes from migrations.
     pub migrations_dir: Option<PathBuf>,
     /// Server for the scratch database built from migrations.
-    pub shadow_url: String,
+    shadow_url: Setting,
+    /// Offline query cache directory (default `.effql` next to the config).
+    pub cache_dir: PathBuf,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
+}
+
+/// A connection string that may be unset; the reason is kept for the error
+/// shown when a command actually needs it.
+#[derive(Debug, Clone)]
+enum Setting {
+    Set(String),
+    Unset(String),
+}
+
+impl ResolvedConfig {
+    pub fn db_url(&self) -> Result<&str> {
+        match &self.db_url {
+            Setting::Set(url) => Ok(url),
+            Setting::Unset(why) => bail!(
+                "{why}. Set db.url in {} (or the variable it reads), or generate offline from the query cache with --offline",
+                self.config_file.display()
+            ),
+        }
+    }
+
+    pub fn has_db_url(&self) -> bool {
+        matches!(self.db_url, Setting::Set(_))
+    }
+
+    /// Server for scratch databases: `db.shadow_url`, else `db.url`.
+    pub fn shadow_url(&self) -> Result<&str> {
+        match &self.shadow_url {
+            Setting::Set(url) => Ok(url),
+            Setting::Unset(why) => bail!(
+                "{why}. effql builds the schema from migrations in a scratch database: set db.shadow_url or db.url in {}",
+                self.config_file.display()
+            ),
+        }
+    }
+
+    pub fn has_shadow_url(&self) -> bool {
+        matches!(self.shadow_url, Setting::Set(_))
+    }
+}
+
+fn resolve_setting(
+    key: &str,
+    value: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Setting {
+    match value {
+        None => Setting::Unset(format!("{key} is not set")),
+        Some(raw) => match expand_env(raw, env) {
+            Ok(url) if url.is_empty() => Setting::Unset(format!("{key} is empty")),
+            Ok(url) => Setting::Set(url),
+            Err(error) => Setting::Unset(format!("{key} could not be read: {error}")),
+        },
+    }
 }
 
 pub fn find_config_file(cwd: &Path) -> Option<PathBuf> {
@@ -109,18 +172,9 @@ pub fn parse_config(
         );
     }
 
-    let db_url = expand_env(&user.db.url, env)
-        .with_context(|| format!("Invalid db.url in {}", config_file.display()))?;
-    if db_url.is_empty() {
-        bail!(
-            "db.url in {} resolved to an empty string",
-            config_file.display()
-        );
-    }
-
+    let db_url = resolve_setting("db.url", user.db.url.as_deref(), env);
     let shadow_url = match &user.db.shadow_url {
-        Some(url) => expand_env(url, env)
-            .with_context(|| format!("Invalid db.shadow_url in {}", config_file.display()))?,
+        Some(url) => resolve_setting("db.shadow_url", Some(url), env),
         None => db_url.clone(),
     };
 
@@ -145,6 +199,7 @@ pub fn parse_config(
             .filter(|dir| !dir.is_empty())
             .map(|dir| normalize(&root_dir.join(dir))),
         shadow_url,
+        cache_dir: normalize(&root_dir.join(user.cache_dir.as_deref().unwrap_or(".effql"))),
         root_dir,
         config_file,
         db_url,
@@ -250,12 +305,48 @@ schema = "Schema.String"
         )
         .unwrap();
 
-        assert_eq!(config.db_url, "postgres://env");
+        assert_eq!(config.db_url().unwrap(), "postgres://env");
+        assert_eq!(config.cache_dir, PathBuf::from("/repo/.effql"));
         assert_eq!(config.root_dir, PathBuf::from("/repo"));
         assert_eq!(config.out_dir, PathBuf::from("/repo/generated"));
         assert_eq!(config.types["citext"].schema, "Schema.String");
         assert_eq!(config.migrations_dir, None);
-        assert_eq!(config.shadow_url, "postgres://env");
+        assert_eq!(config.shadow_url().unwrap(), "postgres://env");
+    }
+
+    #[test]
+    fn db_url_is_optional_until_needed() {
+        let config = parse_config(
+            Path::new("/repo/effql.toml"),
+            "queries = [\"q.sql\"]\nout_dir = \"o\"\ncache_dir = \"cache\"\n[db]\nurl = \"${NOPE}\"\n",
+            &env,
+        )
+        .unwrap();
+        assert!(!config.has_db_url());
+        assert_eq!(config.cache_dir, PathBuf::from("/repo/cache"));
+        let error = format!("{:#}", config.db_url().unwrap_err());
+        assert!(
+            error.contains("environment variable NOPE is not set"),
+            "{error}"
+        );
+        assert!(error.contains("--offline"), "{error}");
+
+        let config = parse_config(
+            Path::new("/repo/effql.toml"),
+            "queries = [\"q.sql\"]\nout_dir = \"o\"\n",
+            &env,
+        )
+        .unwrap();
+        assert!(!config.has_db_url());
+        assert!(config.shadow_url().is_err());
+
+        let config = parse_config(
+            Path::new("/repo/effql.toml"),
+            "queries = [\"q.sql\"]\nout_dir = \"o\"\n[db]\nurl = \"${NOPE:-}\"\n",
+            &env,
+        )
+        .unwrap();
+        assert!(!config.has_db_url());
     }
 
     #[test]
@@ -278,7 +369,7 @@ shadow_url = "${DATABASE_URL}"
             config.migrations_dir,
             Some(PathBuf::from("/repo/db/migrations"))
         );
-        assert_eq!(config.shadow_url, "postgres://env");
+        assert_eq!(config.shadow_url().unwrap(), "postgres://env");
     }
 
     #[test]
@@ -289,7 +380,7 @@ shadow_url = "${DATABASE_URL}"
             &env,
         )
         .unwrap();
-        assert_eq!(config.db_url, "postgres://x");
+        assert_eq!(config.db_url().unwrap(), "postgres://x");
     }
 
     #[test]

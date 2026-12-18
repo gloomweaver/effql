@@ -16,7 +16,7 @@ pub fn load_queries(config: &ResolvedConfig) -> Result<Vec<ParsedQuery>> {
     let mut files = Vec::new();
 
     for pattern in &config.query_patterns {
-        let absolute = config.root_dir.join(pattern);
+        let absolute = config.root_dir.join(pattern.trim_start_matches("./"));
         let pattern_str = absolute.to_string_lossy();
         let entries = glob::glob(&pattern_str)
             .with_context(|| format!("Invalid query glob \"{pattern}\""))?;

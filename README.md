@@ -29,6 +29,8 @@ npx effql init                      # writes effql.toml and sql/queries.sql
 npx effql generate                  # analyzes queries and writes generated/index.ts
 npx effql check                     # exits 1 if generated/index.ts is out of date (for CI)
 npx effql check --from database     # check against db.url even when migrations are configured
+npx effql prepare                   # writes the offline query cache .effql/ (commit it)
+npx effql generate --offline        # generates from .effql/ without a database
 npx effql generate --config ./db/effql.toml
 ```
 
@@ -180,6 +182,24 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
 ```
+
+## Offline mode
+
+`effql prepare` describes every query and writes one JSON file per query to `.effql/` (`cache_dir` in the config), named by a hash of the query's SQL. Each file holds the parameter and column types, enum labels, domain bases, composite fields and nullability. Commit the directory: one file per query keeps merge conflicts rare.
+
+`effql generate` and `effql check` then read the cache instead of connecting when:
+
+- you pass `--offline` (or `--from cache`),
+- `EFFQL_OFFLINE=true` is set, or
+- the config has neither `db.url` (unset, or `${DATABASE_URL:-}` resolving to empty) nor `migrations`.
+
+Offline generation fails on any query that is not in the cache, naming the query and asking for `effql prepare`. When `effql check` runs against a database or migrations and `.effql/` exists, it also fails if the cache is stale: a query changed, is missing, or the schema changed its description. So CI catches a forgotten `prepare`.
+
+```yaml
+- run: npx effql check --offline # no Postgres service needed
+```
+
+Type overrides (`[types]`) are applied when generating, not when preparing, so changing them needs no new `prepare`.
 
 ## Example project
 

@@ -25,7 +25,19 @@ enum Command {
         /// Path to the config file (default: effql.toml, then effql.json)
         #[arg(short, long)]
         config: Option<PathBuf>,
-        /// Schema to analyze against (default: migrations when configured, else database)
+        #[command(flatten)]
+        source: SourceArgs,
+    },
+    /// Describe every query and write the offline cache (.effql/) for --offline
+    ///
+    /// Commit the cache directory: generate and check then work in CI and on
+    /// machines without a database (`--offline`, `EFFQL_OFFLINE=true`, or no
+    /// db.url). `effql check` fails when the cache is stale.
+    Prepare {
+        /// Path to the config file (default: effql.toml, then effql.json)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+        /// Schema to describe against (default: migrations when configured, else database)
         #[arg(long, value_enum)]
         from: Option<SourceArg>,
     },
@@ -38,10 +50,30 @@ enum Command {
         /// Path to the config file (default: effql.toml, then effql.json)
         #[arg(short, long)]
         config: Option<PathBuf>,
-        /// Schema to check against (default: migrations when configured, else database)
-        #[arg(long, value_enum)]
-        from: Option<SourceArg>,
+        #[command(flatten)]
+        source: SourceArgs,
     },
+}
+
+#[derive(clap::Args)]
+struct SourceArgs {
+    /// Schema to analyze against (default: migrations when configured, else
+    /// database, else the offline cache)
+    #[arg(long, value_enum, conflicts_with = "offline")]
+    from: Option<SourceArg>,
+    /// Use the offline cache written by effql prepare (same as --from cache)
+    #[arg(long)]
+    offline: bool,
+}
+
+impl SourceArgs {
+    fn source(&self) -> Option<SchemaSource> {
+        if self.offline {
+            Some(SchemaSource::Cache)
+        } else {
+            self.from.map(SourceArg::source)
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -50,6 +82,8 @@ enum SourceArg {
     Database,
     /// A scratch database built from the migrations directory
     Migrations,
+    /// The offline cache written by effql prepare
+    Cache,
 }
 
 impl SourceArg {
@@ -57,17 +91,19 @@ impl SourceArg {
         match self {
             Self::Database => SchemaSource::Database,
             Self::Migrations => SchemaSource::Migrations,
+            Self::Cache => SchemaSource::Cache,
         }
     }
 }
 
-fn describe_source(result: &effql::GenerateResult) -> String {
-    match result.source {
+fn describe_source(source: SchemaSource, migration_count: usize) -> String {
+    match source {
         SchemaSource::Database => "database".to_owned(),
-        SchemaSource::Migrations => match result.migration_count {
+        SchemaSource::Migrations => match migration_count {
             1 => "1 migration".to_owned(),
             n => format!("{n} migrations"),
         },
+        SchemaSource::Cache => "offline cache".to_owned(),
     }
 }
 
@@ -96,23 +132,34 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("  2. Edit ./sql/queries.sql");
             println!("  3. Run effql generate");
         }
-        Command::Generate { config, from } => {
-            let result = effql::generate(&cwd, config.as_deref(), from.map(SourceArg::source))?;
+        Command::Generate { config, source } => {
+            let result = effql::generate(&cwd, config.as_deref(), source.source())?;
             println!(
                 "Generated {} queries to {} (schema from {})",
                 result.query_count,
                 result.out_file.display(),
-                describe_source(&result)
+                describe_source(result.source, result.migration_count)
             );
         }
-        Command::Check { config, from } => {
-            match effql::check(&cwd, config.as_deref(), from.map(SourceArg::source))? {
+        Command::Prepare { config, from } => {
+            let result = effql::prepare(&cwd, config.as_deref(), from.map(SourceArg::source))?;
+            println!(
+                "Prepared {} queries in {} ({} written, {} removed; schema from {})",
+                result.query_count,
+                result.cache_dir.display(),
+                result.written,
+                result.removed,
+                describe_source(result.source, result.migration_count)
+            );
+        }
+        Command::Check { config, source } => {
+            match effql::check(&cwd, config.as_deref(), source.source())? {
                 effql::CheckOutcome::UpToDate(result) => {
                     println!(
                         "{} is up to date ({} queries, schema from {})",
                         result.out_file.display(),
                         result.query_count,
-                        describe_source(&result)
+                        describe_source(result.source, result.migration_count)
                     );
                 }
                 effql::CheckOutcome::Stale { result, diff } => {
@@ -120,7 +167,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     let message = format!(
                         "{} does not match the schema from {}; run effql generate and commit the result",
                         result.out_file.display(),
-                        describe_source(&result)
+                        describe_source(result.source, result.migration_count)
                     );
                     if std::env::var_os("GITHUB_ACTIONS").is_some() {
                         let file = result
@@ -131,6 +178,24 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                             "::error file={},title=effql check::{message}",
                             file.display()
                         );
+                    }
+                    eprintln!("effql: {message}");
+                    return Ok(ExitCode::FAILURE);
+                }
+                effql::CheckOutcome::StaleCache { result, problems } => {
+                    for problem in &problems {
+                        eprintln!("  {problem}");
+                    }
+                    let cache = effql::config::load_config(&cwd, config.as_deref())
+                        .map(|c| c.cache_dir.display().to_string())
+                        .unwrap_or_else(|_| ".effql".to_owned());
+                    let message = format!(
+                        "the query cache {cache} is out of date ({} queries, schema from {}); run effql prepare and commit the result",
+                        result.query_count,
+                        describe_source(result.source, result.migration_count)
+                    );
+                    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                        println!("::error title=effql check::{message}");
                     }
                     eprintln!("effql: {message}");
                     return Ok(ExitCode::FAILURE);
