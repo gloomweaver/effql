@@ -4,16 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "db:start": "docker compose up -d --wait",
+    "db:start": "docker compose up -d --wait && node --experimental-strip-types --conditions=source ./src/migrate.ts",
     "db:stop": "docker compose down -v",
-    "generate": "docker compose up -d --wait && effql generate",
-    "start": "docker compose up -d --wait && node --experimental-strip-types ./src/server.ts",
-    "check": "docker compose up -d --wait && effql check"
+    "db:migrate": "node --experimental-strip-types --conditions=source ./src/migrate.ts",
+    "generate": "docker compose up -d --wait && node --experimental-strip-types --conditions=source ./src/migrate.ts && effql generate",
+    "start": "docker compose up -d --wait && node --experimental-strip-types --conditions=source ./src/migrate.ts && node --experimental-strip-types --conditions=source ./src/server.ts",
+    "check": "docker compose up -d --wait && node --experimental-strip-types --conditions=source ./src/migrate.ts && effql check"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/sql-pg": "catalog:",
     "@effql/cli": "workspace:*",
+    "@effql/migrator": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

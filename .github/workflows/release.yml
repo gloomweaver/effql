@@ -139,3 +139,10 @@ jobs:
 
       - name: Publish @effql/testing
         run: npm publish packages/testing --access public --provenance
+
+      - name: Build @effql/migrator
+        run: vp pack
+        working-directory: packages/migrator
+
+      - name: Publish @effql/migrator
+        run: npm publish packages/migrator --access public --provenance

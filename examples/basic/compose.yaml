@@ -12,5 +12,3 @@ services:
       interval: 1s
       timeout: 5s
       retries: 30
-    volumes:
-      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro

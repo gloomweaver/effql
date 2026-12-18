@@ -5,7 +5,7 @@ Self-contained example for `effql`.
 ## What it contains
 
 - Docker Compose Postgres database
-- `schema.sql` to create + seed `users`
+- `migrations/0001_create_users.sql` and `0002_seed_users.sql`, applied with `PgMigrator` and `@effql/migrator` (`src/migrations.ts`)
 - SQL CRUD queries in `sql/queries.sql`
 - committed generated output in `generated/index.ts`
 - Effect `HttpApi` in `src/httpApi.ts`
@@ -14,10 +14,12 @@ Self-contained example for `effql`.
 ## Commands
 
 ```bash
-pnpm run db:start
+pnpm run db:start    # start Postgres and apply migrations/*.sql
 pnpm run generate
 pnpm run start
 ```
+
+Add a schema change as the next numbered file (for example `migrations/0003_add_bio.sql`) and run `pnpm run db:migrate`. Applied files are recorded in `effect_sql_migrations` and are not run again.
 
 Reset the database volume:
 

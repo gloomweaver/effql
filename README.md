@@ -146,7 +146,7 @@ jobs:
 See `examples/basic` for an end-to-end demo:
 
 - `compose.yaml` starts Postgres on `127.0.0.1:54329`
-- `schema.sql` creates and seeds `users`
+- `migrations/*.sql` create and seed `users`, applied by `PgMigrator` through `@effql/migrator`
 - `sql/queries.sql` defines CRUD queries
 - `generated/index.ts` is committed generated output
 - `src/httpApi.ts` and `src/server.ts` serve it with `effect/http-api`
@@ -162,6 +162,19 @@ Or run the full smoke test used by CI: `vp run example:smoke`.
 ## Testing against a database
 
 `@effql/testing` gives your tests a migrated, isolated database in one line: an in-memory PGlite (`TestDatabase.layerPglite`) or a throwaway schema on a real Postgres server (`TestDatabase.layerPg`). See [packages/testing](packages/testing/README.md).
+
+## Plain SQL migrations
+
+`@effql/migrator` lets `PgMigrator` run numbered `.sql` files (`0001_init.sql`, `0002_add_posts.sql`, ...) instead of `.ts` modules, so the schema stays in SQL like the queries do:
+
+```ts
+import { PgMigrator } from "@effect/sql-pg";
+import { fromSqlFileSystem } from "@effql/migrator";
+
+const MigrationsLive = PgMigrator.layer({ loader: fromSqlFileSystem("./migrations") });
+```
+
+See [packages/migrator](packages/migrator/README.md) for naming rules and what runs inside the migration transaction.
 
 ## Status
 
@@ -183,6 +196,7 @@ Known limitations:
 - `crates/effql` — the Rust CLI and library (config, SQL lexer, Postgres analysis, code generation)
 - `packages/cli` — `@effql/cli`, a small Node launcher that runs the native binary
 - `packages/testing` — `@effql/testing`, test database Layers (PGlite or an isolated Postgres schema)
+- `packages/migrator` — `@effql/migrator`, a `PgMigrator` loader for plain `.sql` migration files
 - `npm/cli-*` — per-platform packages that carry the binaries
 - `examples/basic` — end-to-end example app
 
@@ -190,10 +204,11 @@ Known limitations:
 
 Publishing a GitHub release runs `.github/workflows/release.yml`, which:
 
-- checks that the tag matches `Cargo.toml`, `packages/cli` and every `npm/cli-*` version (`node scripts/prepare-npm.mjs check v0.2.0`)
+- checks that the tag matches `Cargo.toml`, `packages/cli`, `packages/testing`, `packages/migrator` and every `npm/cli-*` version (`node scripts/prepare-npm.mjs check v0.2.0`)
 - builds the binary on each platform
 - copies the binaries into `npm/cli-*`, adds them to `@effql/cli` as `optionalDependencies`, and publishes the platform packages, then `@effql/cli`
 - builds and publishes `@effql/testing`
+- builds and publishes `@effql/migrator`
 
 It needs an `NPM_TOKEN` repository secret with publish rights to the `@effql` scope.
 
@@ -205,6 +220,7 @@ EFFQL_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/postgres ca
 cargo clippy --all-targets -- -D warnings
 cargo fmt
 vp install && vp check                       # JS: launcher, example, format
+vp test                                      # @effql/migrator (set EFFQL_TEST_DATABASE_URL for PgMigrator tests)
 vp run example:smoke
 EFFQL_TEST_DATABASE_URL=... vp run @effql/testing#test   # test Layers (PGlite always, Postgres when the URL is set)
 ```

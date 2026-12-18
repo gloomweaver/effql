@@ -1,6 +1,6 @@
 // Prepares npm packages for publishing.
 //
-//   node scripts/prepare-npm.mjs check [tag]       verify Cargo, @effql/cli and platform versions (and the tag) match
+//   node scripts/prepare-npm.mjs check [tag]       verify Cargo, @effql/cli, @effql/testing, @effql/migrator and platform versions (and the tag) match
 //   node scripts/prepare-npm.mjs stage <artifacts> copy built binaries into npm/cli-*/bin and
 //                                                  add optionalDependencies to @effql/cli
 //
@@ -30,6 +30,7 @@ function check(tag) {
     "Cargo.toml": cargoVersion,
     "packages/cli": readJson("packages/cli/package.json").version,
     "packages/testing": readJson("packages/testing/package.json").version,
+    "packages/migrator": readJson("packages/migrator/package.json").version,
     ...Object.fromEntries(
       Object.keys(targets).map((key) => [
         `npm/cli-${key}`,

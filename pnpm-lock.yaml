@@ -233,6 +233,9 @@ importers:
       '@effql/cli':
         specifier: workspace:*
         version: link:../../packages/cli
+      '@effql/migrator':
+        specifier: workspace:*
+        version: link:../../packages/migrator
       effect:
         specifier: 'catalog:'
         version: 4.2.1
@@ -245,6 +248,27 @@ importers:
         version: 7.1.2
 
   packages/cli: {}
+
+  packages/migrator:
+    devDependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@effect/sql-pg':
+        specifier: 'catalog:'
+        version: 4.2.1(effect@4.2.1)
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.11.0(@types/node@22.20.8)(@vitest/ui@5.1.2)(typescript@7.1.2)
 
   packages/testing:
     devDependencies:
