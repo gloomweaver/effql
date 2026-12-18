@@ -57,6 +57,27 @@ ts_type = "string"
 schema = "Schema.String"
 ```
 
+### TLS
+
+`db.url` accepts libpq connection strings, as a URL or `key=value` pairs, and the libpq TLS settings:
+
+| `sslmode`                   | Encrypts                  | Checks the certificate chain   | Checks the host name |
+| --------------------------- | ------------------------- | ------------------------------ | -------------------- |
+| `disable`                   | no                        | no                             | no                   |
+| `allow`, `prefer` (default) | if the server supports it | no                             | no                   |
+| `require`                   | yes                       | only when `sslrootcert` is set | no                   |
+| `verify-ca`                 | yes                       | yes                            | no                   |
+| `verify-full`               | yes                       | yes                            | yes                  |
+
+`sslrootcert=/path/ca.pem` sets the trusted roots (default: the operating system store; `sslrootcert=system` asks for it explicitly). `sslcert` and `sslkey` add a client certificate. For example, a managed database with a public CA:
+
+```toml
+[db]
+url = "postgres://app:${DB_PASSWORD}@db.example.com:5432/app?sslmode=verify-full"
+```
+
+TLS is built in (rustls), so the binary needs no OpenSSL.
+
 ## SQL example
 
 ```sql
@@ -187,7 +208,7 @@ This is an early **Postgres-only** release.
 
 Known limitations:
 
-- generation requires a live database connection; TLS connections (`sslmode=require`) are not supported yet
+- generation requires a live database connection
 - nullability inference is conservative: expressions are nullable, and columns from the nullable side of an outer join are not yet detected
 - output is a single generated module per config
 
@@ -217,6 +238,8 @@ It needs an `NPM_TOKEN` repository secret with publish rights to the `@effql` sc
 ```bash
 cargo test                                   # unit tests
 EFFQL_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/postgres cargo test   # plus Postgres integration tests
+# TLS tests: a server with ssl = on using certificates from scripts/make-test-certs.sh <dir>
+EFFQL_TEST_TLS_DATABASE_URL=postgres://postgres@localhost:5433/postgres EFFQL_TEST_TLS_CERTS=<dir> cargo test --test tls
 cargo clippy --all-targets -- -D warnings
 cargo fmt
 vp install && vp check                       # JS: launcher, example, format

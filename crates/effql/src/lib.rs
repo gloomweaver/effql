@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod config;
+pub mod db;
 pub mod generator;
 pub mod init;
 pub mod migrations;

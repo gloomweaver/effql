@@ -8,11 +8,12 @@
 //! unique name from `template0`, so it starts empty, and is dropped afterwards.
 
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use postgres::{Client, NoTls};
+use postgres::Client;
+
+use crate::db::ConnectOptions;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Migration {
@@ -110,13 +111,13 @@ fn line_of(sql: &str, offset: usize) -> usize {
 
 /// A temporary database that is dropped when this value is dropped.
 pub struct ShadowDatabase {
-    server: postgres::Config,
+    server: ConnectOptions,
     name: String,
 }
 
 impl ShadowDatabase {
     pub fn create(server_url: &str) -> Result<Self> {
-        let server = postgres::Config::from_str(server_url)
+        let server = ConnectOptions::parse(server_url)
             .context("Could not parse the database URL for the scratch database")?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -125,7 +126,7 @@ impl ShadowDatabase {
         let name = format!("effql_shadow_{}_{nanos}", std::process::id());
 
         let mut admin = server
-            .connect(NoTls)
+            .connect()
             .context("Could not connect to Postgres to create the scratch database")?;
         admin
             .batch_execute(&format!("CREATE DATABASE \"{name}\" TEMPLATE template0"))
@@ -144,17 +145,16 @@ impl ShadowDatabase {
     }
 
     pub fn connect(&self) -> Result<Client> {
-        let mut config = self.server.clone();
-        config.dbname(&self.name);
-        config
-            .connect(NoTls)
+        self.server
+            .with_dbname(&self.name)
+            .connect()
             .with_context(|| format!("Could not connect to scratch database {}", self.name))
     }
 }
 
 impl Drop for ShadowDatabase {
     fn drop(&mut self) {
-        if let Ok(mut admin) = self.server.connect(NoTls) {
+        if let Ok(mut admin) = self.server.connect() {
             // WITH (FORCE) needs Postgres 13+; fall back for older servers.
             let drop = format!("DROP DATABASE IF EXISTS \"{}\"", self.name);
             if admin

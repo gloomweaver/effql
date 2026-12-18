@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, anyhow};
+use postgres::Client;
 use postgres::error::DbError;
 use postgres::types::{Kind, Type};
-use postgres::{Client, NoTls};
 
 use crate::config::ResolvedConfig;
 use crate::types::{
@@ -21,7 +21,7 @@ pub fn analyze_queries(
     config: &ResolvedConfig,
     queries: &[ParsedQuery],
 ) -> Result<Vec<AnalyzedQuery>> {
-    let mut client = Client::connect(&config.db_url, NoTls).with_context(|| {
+    let mut client = crate::db::connect(&config.db_url).with_context(|| {
         format!(
             "Could not connect to the database in {}",
             config.config_file.display()

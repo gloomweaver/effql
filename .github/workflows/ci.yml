@@ -47,10 +47,27 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Start Postgres with TLS
+        run: |
+          bash scripts/make-test-certs.sh "$RUNNER_TEMP/certs"
+          # The key must belong to the postgres user (uid 70 in the alpine image).
+          sudo chown 70:70 "$RUNNER_TEMP/certs/server.key"
+          docker run -d --name pg-tls -p 5433:5432 -e POSTGRES_PASSWORD=postgres \
+            -v "$RUNNER_TEMP/certs:/certs:ro" postgres:19-alpine \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+          for i in $(seq 60); do
+            psql "postgres://postgres:postgres@localhost:5433/postgres?sslmode=require" -c "select 1" >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          docker logs pg-tls
+          exit 1
+
       - name: Test
         run: cargo test --locked
         env:
           EFFQL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          EFFQL_TEST_TLS_DATABASE_URL: postgres://postgres:postgres@localhost:5433/postgres
+          EFFQL_TEST_TLS_CERTS: ${{ runner.temp }}/certs
 
   packages:
     runs-on: ubuntu-latest
