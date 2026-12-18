@@ -102,6 +102,49 @@ pub struct Described {
     /// Type of each `$n` placeholder, in order.
     pub params: Vec<PgType>,
     pub columns: Vec<DescribedColumn>,
+    /// Parameters used directly against a table column, with what that
+    /// column says about brands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_columns: Vec<ParamColumn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamColumn {
+    /// 1-based parameter number.
+    pub number: usize,
+    /// `col = ANY($n)`: the parameter is an array of the column's values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any: bool,
+    #[serde(flatten)]
+    pub facts: ColumnFacts,
+}
+
+/// Facts about a table column that brands are made from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnFacts {
+    /// The single-column primary key this column is, or reaches through
+    /// single-column foreign keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<KeyRef>,
+    /// The column's declared type when it is a domain (Describe reports the base type).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+impl ColumnFacts {
+    fn is_empty(&self) -> bool {
+        self.key.is_none() && self.domain.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyRef {
+    pub schema: String,
+    pub table: String,
+    pub column: String,
+    /// The key column's type name (the base type for a domain).
+    #[serde(rename = "type")]
+    pub type_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +157,8 @@ pub struct DescribedColumn {
     /// The table column the value comes from, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<ColumnOrigin>,
+    #[serde(default, flatten)]
+    pub facts: ColumnFacts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -135,16 +180,27 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
         .prepare(&query.normalized_sql)
         .map_err(|error| describe_error(query, &error))?;
 
-    let params = statement
+    let params: Vec<PgType> = statement
         .params()
         .iter()
         .map(PgType::from_postgres)
         .collect();
+    let info = sqlinfo::analyze(&query.normalized_sql);
+    let relations = match &info {
+        Some(info) => resolve_relations(client, &info.range)?,
+        None => Vec::new(),
+    };
+    let param_columns = match &info {
+        Some(info) => describe_param_columns(client, info, &relations)?,
+        None => Vec::new(),
+    };
+
     let columns = statement.columns();
     if columns.is_empty() {
         return Ok(Described {
             params,
             columns: Vec::new(),
+            param_columns,
         });
     }
 
@@ -154,7 +210,8 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
         .filter(|(table, column)| *table > 0 && *column > 0)
         .collect();
     let attributes = load_attributes(client, &origins)?;
-    let joins = JoinNullability::load(client, &query.normalized_sql, columns.len())?;
+    let facts = load_facts(client, &origins)?;
+    let joins = JoinNullability::new(info, &relations, columns.len());
 
     let columns = columns
         .iter()
@@ -176,11 +233,173 @@ pub fn describe_query(client: &mut Client, query: &ParsedQuery) -> Result<Descri
                 ty: PgType::from_postgres(column.type_()),
                 nullable,
                 origin: attribute.map(|a| a.origin.clone()),
+                facts: key
+                    .and_then(|key| facts.get(&key).cloned())
+                    .unwrap_or_default(),
             }
         })
         .collect();
 
-    Ok(Described { params, columns })
+    Ok(Described {
+        params,
+        columns,
+        param_columns,
+    })
+}
+
+/// Resolves `col = $n`-style uses to table columns and loads their facts.
+fn describe_param_columns(
+    client: &mut Client,
+    info: &sqlinfo::StatementInfo,
+    relations: &[Option<(u32, usize)>],
+) -> Result<Vec<ParamColumn>> {
+    if info.params.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Candidate (relation, column name) pairs per use: the named entry, or
+    // every table in range for an unqualified column.
+    let mut candidates: Vec<(usize, u32, String)> = Vec::new();
+    for (index, used) in info.params.iter().enumerate() {
+        let entries: Vec<usize> = match used.entry {
+            Some(entry) => vec![entry],
+            None => (0..info.range.len()).collect(),
+        };
+        for entry in entries {
+            if let Some(Some((oid, _))) = relations.get(entry) {
+                candidates.push((index, *oid, used.column.clone()));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rels: Vec<u32> = candidates.iter().map(|c| c.1).collect();
+    let names: Vec<&str> = candidates.iter().map(|c| c.2.as_str()).collect();
+    let rows = client
+        .query(
+            "SELECT r.i::int4, a.attrelid, a.attnum
+             FROM unnest($1::oid[], $2::text[]) WITH ORDINALITY AS r(rel, name, i)
+             JOIN pg_attribute a ON a.attrelid = r.rel AND a.attname = r.name
+               AND a.attnum > 0 AND NOT a.attisdropped",
+            &[&rels, &names],
+        )
+        .context("Could not resolve the columns parameters are compared with")?;
+
+    // Keep uses that resolve to exactly one column.
+    let mut resolved: HashMap<usize, Vec<(u32, i16)>> = HashMap::new();
+    for row in rows {
+        let candidate = row.get::<_, i32>(0) as usize - 1;
+        resolved
+            .entry(candidates[candidate].0)
+            .or_default()
+            .push((row.get(1), row.get(2)));
+    }
+    let mut uses: Vec<(usize, (u32, i16))> = resolved
+        .into_iter()
+        .filter_map(|(index, found)| (found.len() == 1).then(|| (index, found[0])))
+        .collect();
+    uses.sort();
+    let origins: Vec<(u32, i16)> = uses.iter().map(|(_, origin)| *origin).collect();
+    let facts = load_facts(client, &origins)?;
+
+    let mut params: Vec<ParamColumn> = Vec::new();
+    for (index, origin) in uses {
+        let used = &info.params[index];
+        let Some(facts) = facts.get(&origin).filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        let param = ParamColumn {
+            number: used.number,
+            any: used.any,
+            facts: facts.clone(),
+        };
+        // A parameter used against two different columns gets no brand.
+        match params.iter().position(|p| p.number == used.number) {
+            Some(existing) if params[existing] != param => {
+                params[existing].facts = ColumnFacts::default();
+            }
+            Some(_) => {}
+            None => params.push(param),
+        }
+    }
+    params.retain(|p| !p.facts.is_empty());
+    params.sort_by_key(|p| p.number);
+    Ok(params)
+}
+
+/// Key and domain facts for each (table OID, column number).
+fn load_facts(
+    client: &mut Client,
+    origins: &[(u32, i16)],
+) -> Result<HashMap<(u32, i16), ColumnFacts>> {
+    if origins.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let tables: Vec<u32> = origins.iter().map(|(table, _)| *table).collect();
+    let columns: Vec<i16> = origins.iter().map(|(_, column)| *column).collect();
+    let rows = client
+        .query(
+            "WITH RECURSIVE start AS (
+               SELECT s.rel, s.num, s.i FROM unnest($1::oid[], $2::int2[]) WITH ORDINALITY AS s(rel, num, i)
+             ), chain AS (
+               SELECT i, rel, num, 0 AS depth FROM start
+               UNION ALL
+               SELECT c.i, k.confrelid, k.confkey[1], c.depth + 1
+               FROM chain c
+               JOIN pg_constraint k ON k.contype = 'f' AND k.conrelid = c.rel
+                 AND k.conkey = ARRAY[c.num]::int2[]
+               WHERE c.depth < 8
+             ), roots AS (
+               SELECT DISTINCT ON (c.i) c.i, n.nspname::text AS schema, cl.relname::text AS tbl,
+                      a.attname::text AS col,
+                      (CASE WHEN t.typtype = 'd' THEN b.typname ELSE t.typname END)::text AS typ
+               FROM chain c
+               JOIN pg_constraint p ON p.contype = 'p' AND p.conrelid = c.rel
+                 AND p.conkey = ARRAY[c.num]::int2[]
+               JOIN pg_class cl ON cl.oid = c.rel
+               JOIN pg_namespace n ON n.oid = cl.relnamespace
+               JOIN pg_attribute a ON a.attrelid = c.rel AND a.attnum = c.num
+               JOIN pg_type t ON t.oid = a.atttypid
+               LEFT JOIN pg_type b ON b.oid = t.typbasetype
+               ORDER BY c.i, c.depth
+             )
+             SELECT s.rel, s.num, r.schema, r.tbl, r.col, r.typ,
+                    CASE WHEN t.typtype = 'd' THEN t.typname::text END
+             FROM start s
+             JOIN pg_attribute a ON a.attrelid = s.rel AND a.attnum = s.num
+             JOIN pg_type t ON t.oid = a.atttypid
+             LEFT JOIN roots r ON r.i = s.i",
+            &[&tables, &columns],
+        )
+        .context("Could not load key and domain information")?;
+
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let key = match (
+                row.get::<_, Option<String>>(2),
+                row.get::<_, Option<String>>(3),
+                row.get::<_, Option<String>>(4),
+                row.get::<_, Option<String>>(5),
+            ) {
+                (Some(schema), Some(table), Some(column), Some(type_name)) => Some(KeyRef {
+                    schema,
+                    table,
+                    column,
+                    type_name,
+                }),
+                _ => None,
+            };
+            (
+                (row.get::<_, u32>(0), row.get::<_, i16>(1)),
+                ColumnFacts {
+                    key,
+                    domain: row.get(6),
+                },
+            )
+        })
+        .collect())
 }
 
 fn describe_error(query: &ParsedQuery, error: &postgres::Error) -> anyhow::Error {
@@ -233,19 +452,22 @@ enum ColumnSource {
 }
 
 impl JoinNullability {
-    fn load(client: &mut Client, sql: &str, column_count: usize) -> Result<Self> {
-        let Some(info) = sqlinfo::analyze(sql) else {
-            return Ok(Self {
+    fn new(
+        info: Option<sqlinfo::StatementInfo>,
+        relations: &[Option<(u32, usize)>],
+        column_count: usize,
+    ) -> Self {
+        let Some(info) = info else {
+            return Self {
                 positional: None,
                 nullable_relations: Vec::new(),
-            });
+            };
         };
 
-        let relations = resolve_relations(client, &info.range)?;
         let nullable_relations = info
             .range
             .iter()
-            .zip(&relations)
+            .zip(relations)
             .filter(|(entry, _)| entry.nullable)
             .filter_map(|(_, relation)| relation.map(|(oid, _)| oid))
             .collect();
@@ -270,7 +492,7 @@ impl JoinNullability {
             (sources.len() == column_count).then_some(sources)
         });
 
-        Ok(Self {
+        Self {
             positional: positional.map(|sources| {
                 sources
                     .into_iter()
@@ -281,7 +503,7 @@ impl JoinNullability {
                     .collect()
             }),
             nullable_relations,
-        })
+        }
     }
 
     fn column(&self, index: usize, table: Option<u32>) -> ColumnSource {

@@ -29,6 +29,14 @@ struct UserConfig {
     types: BTreeMap<String, UserTypeOverride>,
     #[serde(default)]
     shadow: UserShadowConfig,
+    /// Branded types to generate: "keys" (primary keys and the foreign keys
+    /// that reference them) and/or "domains".
+    #[serde(default)]
+    brands: Vec<String>,
+    /// Brand name overrides: "table.column" or "schema.table.column" for keys,
+    /// a domain name for domains.
+    #[serde(default)]
+    brand_names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -91,6 +99,9 @@ pub struct ResolvedConfig {
     pub shadow_engine: ShadowEngine,
     /// PGlite extensions to load for the shadow database.
     pub shadow_extensions: Vec<String>,
+    pub brand_keys: bool,
+    pub brand_domains: bool,
+    pub brand_names: BTreeMap<String, String>,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
 }
@@ -214,6 +225,15 @@ pub fn parse_config(
         None => ShadowEngine::Pglite,
     };
 
+    for brand in &user.brands {
+        if brand != "keys" && brand != "domains" {
+            bail!(
+                "Unknown brands entry \"{brand}\" in {}: expected \"keys\" or \"domains\"",
+                config_file.display()
+            );
+        }
+    }
+
     if user.queries.is_empty() {
         bail!("queries must contain at least one glob pattern");
     }
@@ -237,6 +257,9 @@ pub fn parse_config(
         shadow_url,
         shadow_engine,
         shadow_extensions: user.shadow.extensions,
+        brand_keys: user.brands.iter().any(|b| b == "keys"),
+        brand_domains: user.brands.iter().any(|b| b == "domains"),
+        brand_names: user.brand_names,
         cache_dir: normalize(&root_dir.join(user.cache_dir.as_deref().unwrap_or(".effql"))),
         root_dir,
         config_file,

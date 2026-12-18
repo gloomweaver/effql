@@ -92,4 +92,13 @@ pub struct AnalyzedQuery {
     pub runtime_sql: String,
     pub params: Vec<AnalyzedParameter>,
     pub fields: Vec<AnalyzedField>,
+    /// Branded types the query's schemas refer to.
+    pub brands: Vec<Brand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brand {
+    pub name: String,
+    /// The schema that gets branded, for example `Schema.String.check(Schema.isGUID())`.
+    pub base_schema: String,
 }

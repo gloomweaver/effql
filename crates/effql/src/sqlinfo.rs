@@ -7,7 +7,7 @@
 //! its value comes from.
 
 use pg_query::protobuf::node::Node as N;
-use pg_query::protobuf::{self, JoinType, SetOperation, SubLinkType};
+use pg_query::protobuf::{self, AExprKind, JoinType, SetOperation, SubLinkType};
 
 /// A table, subquery or function in a FROM clause.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,20 @@ pub struct StatementInfo {
     /// (a plain SELECT or a RETURNING list). `None` for set operations and
     /// statements we do not understand.
     pub targets: Option<Vec<Target>>,
+    /// Parameters compared with, assigned to or inserted into a column.
+    pub params: Vec<ParamUse>,
+}
+
+/// `$n` used directly against a column: `col = $n`, `col = ANY($n)`,
+/// `col IN ($n, ...)`, `SET col = $n` or `INSERT (col) VALUES ($n)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamUse {
+    /// 1-based parameter number.
+    pub number: usize,
+    pub entry: Option<usize>,
+    pub column: String,
+    /// Through `= ANY($n)`: the parameter is an array of the column's values.
+    pub any: bool,
 }
 
 /// Parses one statement. Returns `None` when pg_query cannot parse it (the
@@ -84,6 +98,7 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             if let Some(relation) = &insert.relation {
                 builder.range_var(relation, false);
             }
+            builder.insert_params(insert);
             builder.returning(insert.returning_clause.as_ref())
         }
         N::UpdateStmt(update) => {
@@ -94,6 +109,10 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             for item in &update.from_clause {
                 builder.add_from_item(item, false);
             }
+            builder.assignments(&update.target_list);
+            if let Some(clause) = &update.where_clause {
+                builder.collect_params(clause);
+            }
             builder.returning(update.returning_clause.as_ref())
         }
         N::DeleteStmt(delete) => {
@@ -103,6 +122,9 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
             }
             for item in &delete.using_clause {
                 builder.add_from_item(item, false);
+            }
+            if let Some(clause) = &delete.where_clause {
+                builder.collect_params(clause);
             }
             builder.returning(delete.returning_clause.as_ref())
         }
@@ -115,6 +137,7 @@ pub fn analyze(sql: &str) -> Option<StatementInfo> {
 struct Builder {
     ctes: Vec<String>,
     range: Vec<RangeEntry>,
+    params: Vec<ParamUse>,
 }
 
 impl Builder {
@@ -136,9 +159,90 @@ impl Builder {
             self.add_from_item(item, false);
         }
         let targets = self.targets(&select.target_list);
+        if let Some(clause) = &select.where_clause {
+            self.collect_params(clause);
+        }
+        if let Some(clause) = &select.having_clause {
+            self.collect_params(clause);
+        }
+        self.finish(targets)
+    }
+
+    fn finish(&mut self, targets: Option<Vec<Target>>) -> StatementInfo {
         StatementInfo {
             range: std::mem::take(&mut self.range),
             targets,
+            params: std::mem::take(&mut self.params),
+        }
+    }
+
+    fn column_ref(&self, node: &protobuf::Node) -> Option<(Option<usize>, String)> {
+        let Some(N::ColumnRef(column)) = &node.node else {
+            return None;
+        };
+        let fields: Vec<&str> = column
+            .fields
+            .iter()
+            .map(|field| match &field.node {
+                Some(N::String(s)) => Some(s.sval.as_str()),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        match fields.as_slice() {
+            [column] => Some(((self.range.len() == 1).then_some(0), (*column).to_owned())),
+            [.., qualifier, column] => {
+                Some((Some(self.entry_named(qualifier)?), (*column).to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn record_param(&mut self, column: &protobuf::Node, value: &protobuf::Node, any: bool) {
+        if let (Some((entry, column)), Some(number)) =
+            (self.column_ref(column), param_number(value))
+        {
+            self.params.push(ParamUse {
+                number,
+                entry,
+                column,
+                any,
+            });
+        }
+    }
+
+    /// Walks a WHERE / ON / HAVING expression for column-parameter comparisons.
+    fn collect_params(&mut self, node: &protobuf::Node) {
+        match &node.node {
+            Some(N::BoolExpr(expr)) => {
+                for arg in &expr.args {
+                    self.collect_params(arg);
+                }
+            }
+            Some(N::AExpr(expr)) => {
+                let (Some(left), Some(right)) = (expr.lexpr.as_deref(), expr.rexpr.as_deref())
+                else {
+                    return;
+                };
+                let kind = expr.kind;
+                if kind == AExprKind::AexprOp as i32
+                    || kind == AExprKind::AexprDistinct as i32
+                    || kind == AExprKind::AexprNotDistinct as i32
+                {
+                    self.record_param(left, right, false);
+                    self.record_param(right, left, false);
+                } else if kind == AExprKind::AexprOpAny as i32
+                    || kind == AExprKind::AexprOpAll as i32
+                {
+                    self.record_param(left, right, true);
+                } else if kind == AExprKind::AexprIn as i32
+                    && let Some(N::List(list)) = &right.node
+                {
+                    for item in &list.items {
+                        self.record_param(left, item, false);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -147,9 +251,56 @@ impl Builder {
             Some(clause) => self.targets(&clause.exprs),
             None => Some(Vec::new()),
         };
-        StatementInfo {
-            range: std::mem::take(&mut self.range),
-            targets,
+        self.finish(targets)
+    }
+
+    /// `INSERT INTO t (a, b) VALUES ($1, $2)` and `ON CONFLICT DO UPDATE SET a = $3`.
+    fn insert_params(&mut self, insert: &protobuf::InsertStmt) {
+        let columns: Vec<String> = insert
+            .cols
+            .iter()
+            .filter_map(|col| match &col.node {
+                Some(N::ResTarget(target)) => Some(target.name.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(N::SelectStmt(select)) =
+            insert.select_stmt.as_deref().and_then(|s| s.node.as_ref())
+        {
+            for row in &select.values_lists {
+                if let Some(N::List(values)) = &row.node {
+                    for (column, value) in columns.iter().zip(&values.items) {
+                        if let Some(number) = param_number(value) {
+                            self.params.push(ParamUse {
+                                number,
+                                entry: Some(0),
+                                column: column.clone(),
+                                any: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(conflict) = &insert.on_conflict_clause {
+            self.assignments(&conflict.target_list);
+        }
+    }
+
+    /// `SET col = $n` in UPDATE and ON CONFLICT DO UPDATE.
+    fn assignments(&mut self, targets: &[protobuf::Node]) {
+        for target in targets {
+            if let Some(N::ResTarget(target)) = &target.node
+                && target.indirection.is_empty()
+                && let Some(number) = target.val.as_deref().and_then(param_number)
+            {
+                self.params.push(ParamUse {
+                    number,
+                    entry: Some(0),
+                    column: target.name.clone(),
+                    any: false,
+                });
+            }
         }
     }
 
@@ -169,22 +320,28 @@ impl Builder {
         });
     }
 
+    fn add_join(&mut self, join: &protobuf::JoinExpr, nullable: bool) {
+        let kind = join.jointype;
+        let left_nullable =
+            nullable || kind == JoinType::JoinRight as i32 || kind == JoinType::JoinFull as i32;
+        let right_nullable =
+            nullable || kind == JoinType::JoinLeft as i32 || kind == JoinType::JoinFull as i32;
+        if let Some(left) = &join.larg {
+            self.add_from_item(left, left_nullable);
+        }
+        if let Some(right) = &join.rarg {
+            self.add_from_item(right, right_nullable);
+        }
+    }
+
     fn add_from_item(&mut self, node: &protobuf::Node, nullable: bool) {
         match &node.node {
             Some(N::RangeVar(var)) => self.range_var(var, nullable),
             Some(N::JoinExpr(join)) => {
-                let kind = join.jointype;
-                let left_nullable = nullable
-                    || kind == JoinType::JoinRight as i32
-                    || kind == JoinType::JoinFull as i32;
-                let right_nullable = nullable
-                    || kind == JoinType::JoinLeft as i32
-                    || kind == JoinType::JoinFull as i32;
-                if let Some(left) = &join.larg {
-                    self.add_from_item(left, left_nullable);
-                }
-                if let Some(right) = &join.rarg {
-                    self.add_from_item(right, right_nullable);
+                // ON is read after both sides are in the range.
+                self.add_join(join, nullable);
+                if let Some(quals) = &join.quals {
+                    self.collect_params(quals);
                 }
             }
             Some(N::RangeSubselect(sub)) => self.range.push(RangeEntry {
@@ -253,6 +410,15 @@ impl Builder {
         Some(Target::Expr {
             non_null: is_non_null(value),
         })
+    }
+}
+
+/// `$n`, possibly under a cast (`$n::uuid`).
+fn param_number(node: &protobuf::Node) -> Option<usize> {
+    match &node.node {
+        Some(N::ParamRef(param)) => usize::try_from(param.number).ok(),
+        Some(N::TypeCast(cast)) => cast.arg.as_deref().and_then(param_number),
+        _ => None,
     }
 }
 
@@ -431,6 +597,53 @@ mod tests {
             })
         );
         assert_eq!(analyze("SELECT 1 UNION SELECT 2").unwrap().targets, None);
+    }
+
+    fn uses(info: &StatementInfo) -> Vec<(usize, Option<usize>, &str, bool)> {
+        info.params
+            .iter()
+            .map(|p| (p.number, p.entry, p.column.as_str(), p.any))
+            .collect()
+    }
+
+    #[test]
+    fn finds_parameter_columns() {
+        let info = analyze(
+            "SELECT u.id FROM users u JOIN posts p ON p.author_id = $3 WHERE u.id = $1::uuid AND ($2 = p.id OR p.id = ANY($4)) AND u.team_id IN ($5, $6)",
+        )
+        .unwrap();
+        assert_eq!(
+            uses(&info),
+            [
+                (3, Some(1), "author_id", false),
+                (1, Some(0), "id", false),
+                (2, Some(1), "id", false),
+                (4, Some(1), "id", true),
+                (5, Some(0), "team_id", false),
+                (6, Some(0), "team_id", false),
+            ]
+        );
+
+        let info = analyze(
+            "INSERT INTO posts (id, author_id, title) VALUES ($1, $2, 'x') ON CONFLICT (id) DO UPDATE SET author_id = $3",
+        )
+        .unwrap();
+        assert_eq!(
+            uses(&info),
+            [
+                (1, Some(0), "id", false),
+                (2, Some(0), "author_id", false),
+                (3, Some(0), "author_id", false),
+            ]
+        );
+
+        let info = analyze("UPDATE posts SET author_id = $1 WHERE id = $2").unwrap();
+        assert_eq!(
+            uses(&info),
+            [(1, Some(0), "author_id", false), (2, Some(0), "id", false)]
+        );
+        let info = analyze("DELETE FROM posts WHERE id = $1").unwrap();
+        assert_eq!(uses(&info), [(1, Some(0), "id", false)]);
     }
 
     #[test]

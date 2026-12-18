@@ -582,3 +582,109 @@ fn prepares_an_offline_cache_and_generates_without_a_database() {
         effql::CheckOutcome::Stale { .. }
     ));
 }
+
+const BLOG: &str = "
+CREATE DOMAIN email AS text CHECK (VALUE LIKE '%@%');
+CREATE TABLE users (id uuid PRIMARY KEY, email email NOT NULL);
+CREATE TABLE posts (
+  id bigint PRIMARY KEY,
+  author_id uuid NOT NULL REFERENCES users (id),
+  editor_id uuid REFERENCES users (id)
+);
+CREATE TABLE comments (id bigint PRIMARY KEY, post_id bigint NOT NULL REFERENCES posts (id));
+";
+
+#[test]
+fn brands_keys_through_foreign_keys_and_domains() {
+    let Some(fixture) = Fixture::new(
+        BLOG,
+        "-- name: GetPost :one
+SELECT p.id, p.author_id, p.editor_id, u.email
+FROM posts p JOIN users u ON u.id = p.author_id
+WHERE p.id = @id;
+
+-- name: PostsByAuthors :many
+SELECT id FROM posts WHERE author_id = ANY(@authors);
+
+-- name: CreatePost :one
+INSERT INTO posts (id, author_id) VALUES (@id, @author) RETURNING *;
+
+-- name: CommentsForPost :many
+SELECT c.id, c.post_id FROM comments c WHERE c.post_id = @post;
+
+-- name: CreateUser :exec
+INSERT INTO users (id, email) VALUES (@id, @email);
+",
+    ) else {
+        return;
+    };
+    let config = fixture.path().join("effql.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        toml.replace(
+            "out_dir = \"./generated\"\n",
+            "out_dir = \"./generated\"\nbrands = [\"keys\", \"domains\"]\n\n[brand_names]\n\"comments.id\" = \"CommentKey\"\n",
+        ),
+    )
+    .unwrap();
+
+    let analyzed = fixture.analyze().unwrap();
+    let schemas = |q: &effql::types::AnalyzedQuery| -> Vec<String> {
+        q.fields
+            .iter()
+            .map(|f| format!("{}: {}", f.name, f.schema))
+            .chain(
+                q.params
+                    .iter()
+                    .map(|p| format!("@{}: {}", p.name, p.schema)),
+            )
+            .collect()
+    };
+    assert_eq!(
+        schemas(&analyzed[0]),
+        [
+            "id: PostId",
+            "author_id: UserId",
+            "editor_id: Schema.NullOr(UserId)",
+            "email: Email",
+            "@id: PostId"
+        ]
+    );
+    assert_eq!(
+        schemas(&analyzed[1]),
+        ["id: PostId", "@authors: Schema.Array(UserId)"]
+    );
+    assert_eq!(
+        schemas(&analyzed[2]),
+        [
+            "id: PostId",
+            "author_id: UserId",
+            "editor_id: Schema.NullOr(UserId)",
+            "@id: PostId",
+            "@author: UserId"
+        ]
+    );
+    assert_eq!(
+        schemas(&analyzed[3]),
+        ["id: CommentKey", "post_id: PostId", "@post: PostId"]
+    );
+    assert_eq!(schemas(&analyzed[4]), ["@id: UserId", "@email: Email"]);
+
+    let result = effql::generate(fixture.path(), None, None).unwrap();
+    let output = std::fs::read_to_string(&result.out_file).unwrap();
+    for line in [
+        "export const CommentKey = Schema.BigInt.pipe(Schema.brand(\"CommentKey\"));",
+        "export const Email = Schema.String.pipe(Schema.brand(\"Email\"));",
+        "export const PostId = Schema.BigInt.pipe(Schema.brand(\"PostId\"));",
+        "export const UserId = Schema.String.check(Schema.isGUID()).pipe(Schema.brand(\"UserId\"));",
+        "export type UserId = Schema.Schema.Type<typeof UserId>;",
+    ] {
+        assert!(output.contains(line), "missing {line}\n{output}");
+    }
+
+    // The cache keeps what brands need, so offline output is identical.
+    effql::prepare(fixture.path(), None, None).unwrap();
+    let offline = effql::render(fixture.path(), None, Some(effql::SchemaSource::Cache)).unwrap();
+    assert_eq!(offline.1, output);
+}

@@ -1,6 +1,7 @@
 //! effql: sqlc-style TypeScript code generation for Effect SQL.
 
 pub mod analyze;
+pub mod brands;
 pub mod cache;
 pub mod config;
 pub mod db;

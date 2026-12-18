@@ -1,5 +1,6 @@
 //! Rendering the generated Effect 4 TypeScript module.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -22,7 +23,12 @@ pub fn write_effect_module(out_dir: &Path, queries: &[AnalyzedQuery]) -> Result<
 }
 
 pub fn render_effect_module(queries: &[AnalyzedQuery]) -> String {
-    let blocks: Vec<String> = queries.iter().map(render_query_block).collect();
+    let mut blocks: Vec<String> = Vec::new();
+    let brands = render_brands(queries);
+    if !brands.is_empty() {
+        blocks.push(brands);
+    }
+    blocks.extend(queries.iter().map(render_query_block));
 
     [
         "/* eslint-disable */",
@@ -34,6 +40,24 @@ pub fn render_effect_module(queries: &[AnalyzedQuery]) -> String {
         "",
     ]
     .join("\n")
+}
+
+/// One `Schema.brand` declaration per brand used, sorted by name.
+fn render_brands(queries: &[AnalyzedQuery]) -> String {
+    let mut brands: BTreeMap<&str, &str> = BTreeMap::new();
+    for brand in queries.iter().flat_map(|q| &q.brands) {
+        brands.entry(&brand.name).or_insert(&brand.base_schema);
+    }
+    brands
+        .into_iter()
+        .map(|(name, base)| {
+            format!(
+                "export const {name} = {base}.pipe(Schema.brand({}));\nexport type {name} = Schema.Schema.Type<typeof {name}>;",
+                json_string(name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn render_query_block(query: &AnalyzedQuery) -> String {
@@ -235,6 +259,7 @@ mod tests {
                     schema: "Schema.String".into(),
                 },
             ],
+            brands: vec![],
         }]);
 
         assert_eq!(
@@ -253,6 +278,7 @@ mod tests {
             runtime_sql: "SELECT `x` AS \"my col\", '${y}'".into(),
             params: vec![],
             fields: vec![],
+            brands: vec![],
         }]);
         assert!(module.contains(
             "execute: () => SqlClient.SqlClient.use((sql) =>\n    sql.unsafe(pingSql)\n  ),"

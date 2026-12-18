@@ -151,6 +151,30 @@ Parameters that are plain strings are sent untyped, so Postgres parses them with
 
 `[types.<name>]` in the config replaces the mapping for a type name (for results of converted types, the schema receives the text form).
 
+## Branded types
+
+Set `brands` to get [branded](https://effect.website/docs/schema/) ids, so a `PostId` cannot be passed where a `UserId` is expected:
+
+```toml
+brands = ["keys", "domains"] # `effql init` writes ["keys"]
+
+[brand_names] # optional renames
+"people.id" = "PersonId" # table.column or schema.table.column for keys
+"email" = "EmailAddress" # a domain name for domains
+```
+
+- **keys** (the main mode): a single-column primary key becomes a brand named after the singular table and the column, `users.id` → `UserId`, `countries.code` → `CountryCode`. Every column that reaches that key through single-column foreign keys (`posts.author_id REFERENCES users (id)`) gets the same brand, in results and in parameters compared with, assigned to or inserted into it (`WHERE author_id = @author`, `= ANY(@ids)` gives `Schema.Array(UserId)`).
+- **domains**: a `CREATE DOMAIN email AS text` column or parameter becomes `Email`. Postgres reports domain columns by their base type, so effql reads the declared type from the catalog.
+
+Each brand is declared once at the top of the generated module:
+
+```ts
+export const UserId = Schema.String.check(Schema.isGUID()).pipe(Schema.brand("UserId"));
+export type UserId = Schema.Schema.Type<typeof UserId>;
+```
+
+Make values with `Schema.decodeSync(UserId)(raw)`, or take them from query results. Expressions (`count(*)`, `u.id::text`) and parameters used in other ways stay unbranded.
+
 ## Nullability
 
 A result field is `Schema.NullOr(...)` unless effql can prove it is never NULL:

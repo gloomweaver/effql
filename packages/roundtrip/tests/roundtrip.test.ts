@@ -88,7 +88,7 @@ beforeAll(async () => {
 
   writeFileSync(
     `${project}/effql.toml`,
-    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\n\n[db]\nurl = "${url}"\n`,
+    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\nbrands = ["keys", "domains"]\n\n[db]\nurl = "${url}"\n`,
   );
   const result = spawnSync(process.execPath, [launcher, "generate"], {
     cwd: project,

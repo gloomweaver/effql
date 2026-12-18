@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
 
+use crate::brands;
 use crate::config::ResolvedConfig;
-use crate::describe::{Described, PgKind, PgType};
+use crate::describe::{ColumnFacts, Described, PgKind, PgType};
 use crate::types::{
-    AnalyzedField, AnalyzedParameter, AnalyzedQuery, ParsedQuery, QueryMode, TsType,
+    AnalyzedField, AnalyzedParameter, AnalyzedQuery, Brand, ParsedQuery, QueryMode, TsType,
 };
 
 pub fn analyze_queries(
@@ -17,11 +18,67 @@ pub fn analyze_queries(
     queries: &[ParsedQuery],
     described: &[Described],
 ) -> Result<Vec<AnalyzedQuery>> {
-    queries
+    let analyzed = queries
         .iter()
         .zip(described)
         .map(|(query, described)| analyze_query(config, query, described))
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+
+    // One brand name must mean one base schema across all queries.
+    let mut seen: BTreeMap<&str, (&str, &AnalyzedQuery)> = BTreeMap::new();
+    for query in &analyzed {
+        for brand in &query.brands {
+            match seen.get(brand.name.as_str()) {
+                Some((schema, first)) if *schema != brand.base_schema => {
+                    return Err(anyhow!(
+                        "Brand {} has two base types: {} in {} and {} in {}. Name one of them in [brand_names]",
+                        brand.name,
+                        schema,
+                        first.name,
+                        brand.base_schema,
+                        query.name
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(&brand.name, (&brand.base_schema, query));
+                }
+            }
+        }
+    }
+    Ok(analyzed)
+}
+
+/// Collects the brands a query uses.
+struct Brander<'a> {
+    config: &'a ResolvedConfig,
+    used: Vec<Brand>,
+}
+
+impl Brander<'_> {
+    /// The brand for a value of type `ty` from a column with `facts`, if any.
+    fn brand(&mut self, ty: &PgType, facts: &ColumnFacts, base: &TsType) -> Option<String> {
+        let base_type = strip_domain(ty);
+        let name = match (&facts.key, &facts.domain, &ty.kind) {
+            (Some(key), _, _) if self.config.brand_keys && key.type_name == base_type.name => {
+                brands::key_brand(key, &self.config.brand_names)
+            }
+            (_, Some(domain), _) if self.config.brand_domains => {
+                brands::domain_brand(domain, &self.config.brand_names)
+            }
+            (_, _, PgKind::Domain { .. }) if self.config.brand_domains => {
+                brands::domain_brand(&ty.name, &self.config.brand_names)
+            }
+            _ => return None,
+        };
+        if !self.used.iter().any(|b| b.name == name) {
+            self.used.push(Brand {
+                name: name.clone(),
+                base_schema: base.schema.clone(),
+            });
+        }
+        Some(name)
+    }
 }
 
 pub fn analyze_query(
@@ -29,6 +86,10 @@ pub fn analyze_query(
     query: &ParsedQuery,
     described: &Described,
 ) -> Result<AnalyzedQuery> {
+    let mut brander = Brander {
+        config,
+        used: Vec::new(),
+    };
     let params = query
         .params
         .iter()
@@ -41,7 +102,26 @@ pub fn analyze_query(
                     param.name
                 )
             })?;
-            let mapped = map_param_type(ty, &config.types);
+            let mut mapped = map_param_type(ty, &config.types);
+            let column = described
+                .param_columns
+                .iter()
+                .find(|c| c.number == param.index);
+            let facts = column.map(|c| c.facts.clone()).unwrap_or_default();
+            match (&ty.kind, column.is_some_and(|c| c.any)) {
+                (PgKind::Array { element }, true) => {
+                    let base = map_param_type(element, &config.types);
+                    if let Some(brand) = brander.brand(element, &facts, &base) {
+                        mapped = array_of(ts(&brand, &brand));
+                    }
+                }
+                (_, false) => {
+                    if let Some(brand) = brander.brand(ty, &facts, &mapped) {
+                        mapped = ts(&brand, &brand);
+                    }
+                }
+                _ => {}
+            }
             Ok(AnalyzedParameter {
                 name: param.name.clone(),
                 index: param.index,
@@ -67,7 +147,10 @@ pub fn analyze_query(
             .columns
             .iter()
             .map(|column| {
-                let mapped = map_result_type(&column.ty, &config.types);
+                let mut mapped = map_result_type(&column.ty, &config.types);
+                if let Some(brand) = brander.brand(&column.ty, &column.facts, &mapped) {
+                    mapped = ts(&brand, &brand);
+                }
                 let nullable = query
                     .nullability
                     .iter()
@@ -89,7 +172,7 @@ pub fn analyze_query(
                     },
                 }
             })
-            .collect()
+            .collect::<Vec<_>>()
     };
 
     let runtime_sql = if query.mode == QueryMode::Exec {
@@ -106,6 +189,7 @@ pub fn analyze_query(
         runtime_sql,
         params,
         fields,
+        brands: brander.used,
     })
 }
 
@@ -603,6 +687,7 @@ mod tests {
             ty,
             nullable: false,
             origin: None,
+            facts: Default::default(),
         };
         let described = Described {
             params: vec![],
@@ -611,6 +696,7 @@ mod tests {
                 column("embedding", ext("vector")),
                 column("tags", array(mood())),
             ],
+            param_columns: vec![],
         };
         assert_eq!(
             runtime_sql(&query, &described).unwrap(),
@@ -620,6 +706,7 @@ mod tests {
         let plain = Described {
             params: vec![],
             columns: vec![column("id", PgType::simple("int4"))],
+            param_columns: vec![],
         };
         assert_eq!(runtime_sql(&query, &plain).unwrap(), query.normalized_sql);
 
@@ -629,6 +716,7 @@ mod tests {
                 column("id", ext("ltree")),
                 column("id", PgType::simple("int4")),
             ],
+            param_columns: vec![],
         };
         let error = runtime_sql(&query, &duplicate).unwrap_err().to_string();
         assert!(error.contains("column \"id\" appears twice"), "{error}");

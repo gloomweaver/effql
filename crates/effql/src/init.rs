@@ -48,6 +48,9 @@ pub fn render_toml_config() -> String {
         "dialect = \"postgres\"",
         "queries = [\"./sql/**/*.sql\"]",
         "out_dir = \"./generated\"",
+        "# Branded ids: users.id becomes UserId, and foreign keys to it share the brand.",
+        "# Add \"domains\" to brand CREATE DOMAIN types too.",
+        "brands = [\"keys\"]",
         "",
         "[db]",
         "# ${VAR} and ${VAR:-default} read environment variables.",
@@ -58,7 +61,7 @@ pub fn render_toml_config() -> String {
 }
 
 fn render_json_config() -> String {
-    "{\n  \"dialect\": \"postgres\",\n  \"db\": {\n    \"url\": \"${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/postgres}\"\n  },\n  \"queries\": [\"./sql/**/*.sql\"],\n  \"out_dir\": \"./generated\"\n}\n".to_owned()
+    "{\n  \"dialect\": \"postgres\",\n  \"db\": {\n    \"url\": \"${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/postgres}\"\n  },\n  \"queries\": [\"./sql/**/*.sql\"],\n  \"out_dir\": \"./generated\",\n  \"brands\": [\"keys\"]\n}\n".to_owned()
 }
 
 pub fn render_queries_file() -> String {
