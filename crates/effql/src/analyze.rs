@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 
 use crate::brands;
 use crate::config::ResolvedConfig;
-use crate::describe::{ColumnFacts, Described, PgKind, PgType};
+use crate::describe::{ColumnFacts, ColumnOrigin, Described, PgKind, PgType};
 use crate::types::{
     AnalyzedField, AnalyzedParameter, AnalyzedQuery, Brand, ConstraintError, ParsedQuery,
     QueryMode, TsType,
@@ -132,31 +132,69 @@ pub fn analyze_query(
                 .iter()
                 .find(|c| c.number == param.index);
             let facts = column.map(|c| c.facts.clone()).unwrap_or_default();
-            match (&ty.kind, column.is_some_and(|c| c.any)) {
-                (PgKind::Array { element }, true) => {
-                    let base = map_param_type(element, &config.types);
-                    if let Some(brand) = brander.brand(element, &facts, &base) {
-                        mapped = array_of(ts(&brand, &brand));
-                    }
+            let overridden = column
+                .and_then(|c| c.origin.as_ref())
+                .and_then(|origin| column_override(config, origin));
+            if let Some(mut over) = overridden {
+                // The driver cannot bind objects: json parameters go as text.
+                if matches!(strip_domain(ty).name.as_str(), "json" | "jsonb") {
+                    over.schema = format!("Schema.fromJsonString({})", over.schema);
                 }
-                (_, false) => {
-                    if let Some(brand) = brander.brand(ty, &facts, &mapped) {
-                        mapped = ts(&brand, &brand);
+                mapped = if column.is_some_and(|c| c.any) {
+                    array_of(over)
+                } else {
+                    over
+                };
+            } else {
+                match (&ty.kind, column.is_some_and(|c| c.any)) {
+                    (PgKind::Array { element }, true) => {
+                        let base = map_param_type(element, &config.types);
+                        if let Some(brand) = brander.brand(element, &facts, &base) {
+                            mapped = array_of(ts(&brand, &brand));
+                        }
                     }
+                    (_, false) => {
+                        if let Some(brand) = brander.brand(ty, &facts, &mapped) {
+                            mapped = ts(&brand, &brand);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             Ok(AnalyzedParameter {
                 name: param.name.clone(),
                 index: param.index,
                 pg_type: ty.name.clone(),
-                ts_type: mapped.ts_type,
-                schema: mapped.schema,
+                ts_type: if param.nullable {
+                    format!("{} | null", mapped.ts_type)
+                } else {
+                    mapped.ts_type
+                },
+                schema: if param.nullable {
+                    format!("Schema.NullOr({})", mapped.schema)
+                } else {
+                    mapped.schema
+                },
             })
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let fields = if query.mode == QueryMode::Exec {
+    let fields = if query.mode == QueryMode::ExecRows {
+        if !described.columns.is_empty() || !is_write(&query.normalized_sql) {
+            return Err(anyhow!(
+                "{}: {} is :execrows, which needs an INSERT, UPDATE or DELETE without RETURNING",
+                query.location(),
+                query.name
+            ));
+        }
+        vec![AnalyzedField {
+            name: "rows".to_owned(),
+            nullable: false,
+            pg_type: "int4".to_owned(),
+            ts_type: "number".to_owned(),
+            schema: "Schema.Number".to_owned(),
+        }]
+    } else if !query.mode.returns_rows() {
         Vec::new()
     } else {
         if described.columns.is_empty() {
@@ -164,7 +202,7 @@ pub fn analyze_query(
                 "{}: {} is :{} but returns no columns; use :exec or add a RETURNING clause",
                 query.location(),
                 query.name,
-                mode_name(query.mode)
+                query.mode.name()
             ));
         }
         described
@@ -172,7 +210,13 @@ pub fn analyze_query(
             .iter()
             .map(|column| {
                 let mut mapped = map_result_type(&column.ty, &config.types);
-                if let Some(brand) = brander.brand(&column.ty, &column.facts, &mapped) {
+                if let Some(over) = column
+                    .origin
+                    .as_ref()
+                    .and_then(|origin| column_override(config, origin))
+                {
+                    mapped = over;
+                } else if let Some(brand) = brander.brand(&column.ty, &column.facts, &mapped) {
                     mapped = ts(&brand, &brand);
                 }
                 let nullable = query
@@ -201,6 +245,11 @@ pub fn analyze_query(
 
     let runtime_sql = if query.mode == QueryMode::Exec {
         query.normalized_sql.clone()
+    } else if query.mode == QueryMode::ExecRows {
+        format!(
+            "WITH effql_rows AS (\n{}\nRETURNING 1\n)\nSELECT count(*)::int4 AS \"rows\" FROM effql_rows",
+            query.normalized_sql
+        )
     } else {
         runtime_sql(query, described)?
     };
@@ -231,13 +280,33 @@ pub fn analyze_query(
     })
 }
 
-fn mode_name(mode: QueryMode) -> &'static str {
-    match mode {
-        QueryMode::One => "one",
-        QueryMode::MaybeOne => "maybeOne",
-        QueryMode::Many => "many",
-        QueryMode::Exec => "exec",
-    }
+/// The `[columns]` override for a table column, schema-qualified key first.
+fn column_override(config: &ResolvedConfig, origin: &ColumnOrigin) -> Option<TsType> {
+    config
+        .columns
+        .get(&format!(
+            "{}.{}.{}",
+            origin.schema, origin.table, origin.column
+        ))
+        .or_else(|| {
+            config
+                .columns
+                .get(&format!("{}.{}", origin.table, origin.column))
+        })
+        .cloned()
+}
+
+/// INSERT, UPDATE or DELETE.
+fn is_write(sql: &str) -> bool {
+    use pg_query::protobuf::node::Node as N;
+    pg_query::parse(sql, 0).is_ok_and(|parsed| {
+        parsed.protobuf.stmts.first().is_some_and(|stmt| {
+            matches!(
+                stmt.stmt.as_ref().and_then(|s| s.node.as_ref()),
+                Some(N::InsertStmt(_) | N::UpdateStmt(_) | N::DeleteStmt(_))
+            )
+        })
+    })
 }
 
 /// How a result column's value reaches JavaScript.

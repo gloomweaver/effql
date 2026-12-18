@@ -90,7 +90,7 @@ pub fn parse_sql_file(source_file: &Path, contents: &str) -> Result<Vec<ParsedQu
         if let Some((name, mode)) = parse_header(line) {
             let Some(mode) = QueryMode::parse(mode) else {
                 bail!(
-                    "{}:{}: unknown query mode :{mode} for {name} (expected :one, :maybeOne, :many or :exec)",
+                    "{}:{}: unknown query mode :{mode} for {name} (expected :one, :maybeOne, :many, :nonEmpty, :exec or :execrows)",
                     source_file.display(),
                     index + 1
                 );
@@ -163,6 +163,38 @@ fn is_ident_start(c: u8) -> bool {
 
 fn is_ident_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// Turns a trailing `IN (` / `NOT IN (` into `= ANY(` / `<> ALL(`.
+fn rewrite_in_list(sql: &mut String) -> bool {
+    let trimmed = sql.trim_end();
+    let Some(before_paren) = trimmed.strip_suffix('(') else {
+        return false;
+    };
+    let before_paren = before_paren.trim_end();
+    let len = before_paren.len();
+    if len < 2 || !before_paren[len - 2..].eq_ignore_ascii_case("in") {
+        return false;
+    }
+    let before_in = &before_paren[..len - 2];
+    if before_in.bytes().last().is_some_and(is_ident_char) {
+        return false;
+    }
+    let before_in = before_in.trim_end();
+    let (cut, replacement) = if before_in.len() >= 3
+        && before_in[before_in.len() - 3..].eq_ignore_ascii_case("not")
+        && !before_in[..before_in.len() - 3]
+            .bytes()
+            .last()
+            .is_some_and(is_ident_char)
+    {
+        (before_in.len() - 3, "<> ALL(")
+    } else {
+        (len - 2, "= ANY(")
+    };
+    sql.truncate(cut);
+    sql.push_str(replacement);
+    true
 }
 
 /// Scans one query body. Returns the SQL up to its terminating `;`, the same
@@ -252,22 +284,53 @@ fn lex(body: &str) -> std::result::Result<Lexed, String> {
                                 j += 1;
                             }
                             let name = &body[i + 1..j];
-                            let index = match params.iter().find(|p| p.name == name) {
-                                Some(p) => p.index,
+                            // `@name?`: nullable. Not before an operator or a
+                            // quote, so jsonb `@doc?|'{a}'` stays an operator.
+                            let nullable = bytes.get(j) == Some(&b'?')
+                                && !bytes
+                                    .get(j + 1)
+                                    .is_some_and(|&n| OPERATOR_CHARS.contains(&n) || n == b'\'');
+                            // `IN (@ids[])`: a list, sent as one array.
+                            let list = !nullable && body[j..].starts_with("[]");
+                            let index = match params.iter_mut().find(|p| p.name == name) {
+                                Some(p) => {
+                                    p.nullable |= nullable;
+                                    p.index
+                                }
                                 None => {
                                     let index = params.len() + 1;
                                     params.push(ParsedParameter {
                                         name: name.to_owned(),
                                         index,
+                                        nullable,
                                     });
                                     index
                                 }
                             };
                             normalized.push_str(&body[copied..i]);
+                            let mut after = j + usize::from(nullable);
+                            if list {
+                                after = j + 2;
+                                let close = body[after..]
+                                    .find(|c: char| !c.is_ascii_whitespace())
+                                    .map(|k| after + k)
+                                    .filter(|&k| bytes[k] == b')');
+                                match (close, rewrite_in_list(&mut normalized)) {
+                                    (Some(close), true) => after = close + 1,
+                                    _ => {
+                                        return Err(format!(
+                                            "@{name}[] must be the only item of an IN (...) list"
+                                        ));
+                                    }
+                                }
+                            }
                             normalized.push('$');
                             normalized.push_str(&index.to_string());
-                            copied = j;
-                            i = j;
+                            if list {
+                                normalized.push(')');
+                            }
+                            copied = after;
+                            i = after;
                         } else {
                             i += 1;
                         }
@@ -410,7 +473,8 @@ mod tests {
             queries[0].params,
             vec![ParsedParameter {
                 name: "id".into(),
-                index: 1
+                index: 1,
+                nullable: false
             }]
         );
         assert_eq!(queries[1].mode, QueryMode::Exec);
@@ -447,7 +511,8 @@ WHERE tags @> @tags AND tags <@ @tags AND email = 'a@b.com' AND x = $1;"#,
             q.params,
             vec![ParsedParameter {
                 name: "tags".into(),
-                index: 1
+                index: 1,
+                nullable: false
             }]
         );
         assert!(q.normalized_sql.contains("tags @> $1 AND tags <@ $1"));
@@ -534,5 +599,41 @@ WHERE tags @> @tags AND tags <@ @tags AND email = 'a@b.com' AND x = $1;"#,
             error.to_string(),
             "Query name Q is defined twice: /repo/users.sql:1 and /repo/other.sql:2"
         );
+    }
+
+    #[test]
+    fn reads_nullable_and_list_params() {
+        let queries = parse(
+            "-- name: Q :many\nSELECT * FROM t WHERE (a = @a? OR @a? IS NULL) AND b IN (@ids[]) AND c not in ( @skip[] ) AND d ?| @keys",
+        )
+        .unwrap();
+        let query = &queries[0];
+        assert_eq!(
+            query.normalized_sql,
+            "SELECT * FROM t WHERE (a = $1 OR $1 IS NULL) AND b = ANY($2) AND c <> ALL($3) AND d ?| $4"
+        );
+        let params: Vec<(&str, bool)> = query
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.nullable))
+            .collect();
+        assert_eq!(
+            params,
+            [
+                ("a", true),
+                ("ids", false),
+                ("skip", false),
+                ("keys", false)
+            ]
+        );
+
+        let error = parse("-- name: Q :many\nSELECT @ids[]").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("@ids[] must be the only item of an IN (...) list")
+        );
+        let error = parse("-- name: Q :many\nSELECT 1 WHERE a IN (@ids[], 2)").unwrap_err();
+        assert!(error.to_string().contains("only item"));
     }
 }

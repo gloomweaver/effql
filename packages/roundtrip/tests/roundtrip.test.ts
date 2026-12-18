@@ -57,7 +57,8 @@ CREATE TABLE things (
 CREATE TABLE owners (
   id int8 PRIMARY KEY,
   email text NOT NULL UNIQUE,
-  age int4 NOT NULL CHECK (age >= 0)
+  age int4 NOT NULL CHECK (age >= 0),
+  prefs jsonb NOT NULL DEFAULT '{}'
 );
 CREATE TABLE pets (
   id int8 PRIMARY KEY,
@@ -97,7 +98,7 @@ beforeAll(async () => {
 
   writeFileSync(
     `${project}/effql.toml`,
-    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\nbrands = ["keys", "domains"]\nconstraint_errors = true\n\n[db]\nurl = "${url}"\n`,
+    `queries = ["./sql/*.sql"]\nout_dir = "./generated"\nbrands = ["keys", "domains"]\nconstraint_errors = true\nlayout = "per-file"\n\n[db]\nurl = "${url}"\n\n[columns."owners.prefs"]\nts_type = "{ readonly theme: string }"\nschema = "Schema.Struct({ theme: Schema.String })"\n`,
   );
   const result = spawnSync(process.execPath, [launcher, "generate"], {
     cwd: project,
@@ -217,3 +218,32 @@ test.skipIf(baseUrl === undefined)("maps constraint violations to typed errors",
   const referenced = await fail(generated.deleteOwner({ id: 1n }));
   expect(referenced._tag).toBe("PetsOwnerIdFkeyViolation");
 });
+
+test.skipIf(baseUrl === undefined)(
+  "binds nullable and list parameters and counts rows",
+  async () => {
+    await run(generated.insertOwner({ id: 10n, email: "x@example.com", age: 50 }));
+    await run(generated.insertOwner({ id: 11n, email: "y@example.com", age: 60 }));
+
+    const both = await run(generated.findOwners({ ids: [10n, 11n, 12n], email: null }));
+    expect(both).toEqual([
+      { id: 10n, email: "x@example.com" },
+      { id: 11n, email: "y@example.com" },
+    ]);
+    const one = await run(generated.findOwners({ ids: [10n, 11n], email: "y@example.com" }));
+    expect(one).toEqual([{ id: 11n, email: "y@example.com" }]);
+
+    expect(await run(generated.ownersOlderThan({ age: 55 }))).toEqual([{ id: 11n }]);
+    const none = (await run(Effect.flip(generated.ownersOlderThan({ age: 1000 })))) as {
+      _tag: string;
+    };
+    expect(none._tag).toBe("NoSuchElementError");
+
+    const before = (await run(generated.birthday({ skip: [] }))) as number;
+    const after = await run(generated.birthday({ skip: [10n] }));
+    expect(after).toBe(before - 1);
+
+    await run(generated.setPrefs({ id: 10n, prefs: { theme: "dark" } }));
+    expect(await run(generated.getPrefs({ id: 10n }))).toEqual({ prefs: { theme: "dark" } });
+  },
+);

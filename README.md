@@ -97,12 +97,46 @@ WHERE id = @id;
 
 Parameter types are inferred by Postgres, so casts such as `@id::uuid` are optional. `@` inside string literals, quoted identifiers, dollar-quoted strings and comments is ignored, and operators like `@>` and `<@` keep working.
 
-| Annotation  | Generated wrapper         | Returns                                  |
-| ----------- | ------------------------- | ---------------------------------------- |
-| `:one`      | `SqlSchema.findOne`       | the row; fails with `NoSuchElementError` |
-| `:maybeOne` | `SqlSchema.findOneOption` | `Option` of the row                      |
-| `:many`     | `SqlSchema.findAll`       | array of rows                            |
-| `:exec`     | `SqlSchema.void`          | `void`                                   |
+| Annotation  | Generated wrapper         | Returns                                        |
+| ----------- | ------------------------- | ---------------------------------------------- |
+| `:one`      | `SqlSchema.findOne`       | the row; fails with `NoSuchElementError`       |
+| `:maybeOne` | `SqlSchema.findOneOption` | `Option` of the row                            |
+| `:many`     | `SqlSchema.findAll`       | array of rows                                  |
+| `:nonEmpty` | `SqlSchema.findNonEmpty`  | non-empty array; fails on zero rows            |
+| `:exec`     | `SqlSchema.void`          | `void`                                         |
+| `:execrows` | `SqlSchema.findOne`       | number of rows an INSERT/UPDATE/DELETE changed |
+
+### Nullable and list parameters
+
+```sql
+-- name: FindUsers :many
+SELECT id, email FROM users
+WHERE id IN (@ids[])                         -- ids: ReadonlyArray<UserId>
+  AND (email = @email? OR @email? IS NULL)   -- email: string | null
+  AND id NOT IN (@skip[]);                   -- skip: ReadonlyArray<UserId>
+```
+
+- `@name?` makes the parameter accept `null` (`Schema.NullOr(...)`). Postgres infers a parameter's type from its first use, so put `@email? IS NULL` after a comparison that fixes the type, or cast it (`@email?::text IS NULL`).
+- `IN (@ids[])` sends the whole list as one array parameter: effql rewrites it to `= ANY($1)` (`NOT IN` to `<> ALL($1)`), so the statement stays the same whatever the list length, and an empty list matches nothing. `= ANY(@ids)` works too.
+
+### Per-column overrides
+
+`[types]` changes a Postgres type everywhere; `[columns]` changes one table column, in results and in parameters compared with or written to it. For json and jsonb columns, effql encodes parameters with `Schema.fromJsonString` around your schema:
+
+```toml
+[columns."users.settings"] # or "schema.table.column"
+ts_type = "{ readonly theme: string }"
+schema = "Schema.Struct({ theme: Schema.String })"
+```
+
+### One file per .sql file
+
+```toml
+layout = "per-file" # default "single": everything in out_dir/index.ts
+import_extension = ".js" # default; ".ts" with allowImportingTsExtensions, "" for bundler resolution
+```
+
+`sql/users.sql` becomes `generated/users.ts`, brands and constraint errors go in `generated/shared.ts`, and `generated/index.ts` re-exports all of them. `generate` deletes generated files that are no longer produced; `check` reports them.
 
 ## Generated output shape
 

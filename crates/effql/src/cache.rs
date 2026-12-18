@@ -17,7 +17,7 @@ use crate::describe::Described;
 use crate::types::ParsedQuery;
 
 /// Bumped when the file format changes; older files count as stale.
-pub const CACHE_VERSION: u32 = 3;
+pub const CACHE_VERSION: u32 = 4;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Entry {

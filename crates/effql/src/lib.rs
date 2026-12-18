@@ -73,7 +73,10 @@ impl From<Option<SchemaSource>> for Options {
 
 pub struct GenerateResult {
     pub config_file: PathBuf,
+    /// The entry module, `index.ts`.
     pub out_file: PathBuf,
+    /// Every file generated (the first is `out_file`).
+    pub files: Vec<PathBuf>,
     pub query_count: usize,
     pub source: SchemaSource,
     /// Number of migrations applied, when the source is `Migrations`.
@@ -150,30 +153,56 @@ fn load(cwd: &Path, config_file: Option<&Path>, options: Options) -> Result<Load
     })
 }
 
-/// Loads config and queries, analyzes them and renders the module.
+/// Loads config and queries, analyzes them and renders the module. The
+/// string is the entry module (`index.ts`).
 pub fn render(
     cwd: &Path,
     config_file: Option<&Path>,
     options: impl Into<Options>,
 ) -> Result<(GenerateResult, String)> {
     let loaded = load(cwd, config_file, options.into())?;
-    render_loaded(&loaded)
+    let (result, mut files) = render_loaded(&loaded)?;
+    Ok((result, files.swap_remove(0).1))
 }
 
-fn render_loaded(loaded: &Loaded) -> Result<(GenerateResult, String)> {
+type Files = Vec<(PathBuf, String)>;
+
+fn render_loaded(loaded: &Loaded) -> Result<(GenerateResult, Files)> {
     let analyzed = analyze::analyze_queries(&loaded.config, &loaded.queries, &loaded.described)?;
-    let module = generator::render_effect_module(&analyzed);
+    let files = generator::render_files(&loaded.config.out_dir, &loaded.config.layout, &analyzed)?;
     Ok((
         GenerateResult {
             config_file: loaded.config.config_file.clone(),
-            out_file: generator::out_file(&loaded.config.out_dir),
+            out_file: files[0].0.clone(),
+            files: files.iter().map(|(path, _)| path.clone()).collect(),
             query_count: analyzed.len(),
             source: loaded.source,
             migration_count: loaded.migration_count,
             plan_warnings: loaded.plan_warnings.clone(),
         },
-        module,
+        files,
     ))
+}
+
+/// `.ts` files in `out_dir` that effql wrote earlier and no longer generates.
+fn stale_files(out_dir: &Path, files: &Files) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(out_dir) else {
+        return Vec::new();
+    };
+    let mut stale: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "ts"))
+        .filter(|path| !files.iter().any(|(p, _)| p == path))
+        .filter(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| {
+                text.lines()
+                    .take(3)
+                    .any(|line| line == generator::GENERATED_MARKER)
+            })
+        })
+        .collect();
+    stale.sort();
+    stale
 }
 
 /// Builds the schema from migrations in a scratch database and describes against it.
@@ -213,11 +242,19 @@ pub fn generate(
     config_file: Option<&Path>,
     options: impl Into<Options>,
 ) -> Result<GenerateResult> {
-    let (result, module) = render(cwd, config_file, options)?;
-    if let Some(dir) = result.out_file.parent() {
-        std::fs::create_dir_all(dir)?;
+    let loaded = load(cwd, config_file, options.into())?;
+    let (result, files) = render_loaded(&loaded)?;
+    let out_dir = &loaded.config.out_dir;
+    std::fs::create_dir_all(out_dir)
+        .with_context(|| format!("Could not create {}", out_dir.display()))?;
+    for stale in stale_files(out_dir, &files) {
+        std::fs::remove_file(&stale)
+            .with_context(|| format!("Could not remove {}", stale.display()))?;
     }
-    std::fs::write(&result.out_file, module)?;
+    for (path, contents) in &files {
+        std::fs::write(path, contents)
+            .with_context(|| format!("Could not write {}", path.display()))?;
+    }
     Ok(result)
 }
 
@@ -285,18 +322,31 @@ pub fn check(
     options: impl Into<Options>,
 ) -> Result<CheckOutcome> {
     let loaded = load(cwd, config_file, options.into())?;
-    let (result, module) = render_loaded(&loaded)?;
-    let current = std::fs::read_to_string(&result.out_file).ok();
-    if current.as_deref() != Some(module.as_str()) {
-        let name = result.out_file.display().to_string();
-        let diff = similar::TextDiff::from_lines(current.as_deref().unwrap_or(""), &module)
-            .unified_diff()
-            .context_radius(3)
-            .header(
-                &format!("{name} (committed)"),
-                &format!("{name} (expected)"),
-            )
-            .to_string();
+    let (result, files) = render_loaded(&loaded)?;
+    let mut diff = String::new();
+    for (path, module) in &files {
+        let current = std::fs::read_to_string(path).ok();
+        if current.as_deref() != Some(module.as_str()) {
+            let name = path.display().to_string();
+            diff.push_str(
+                &similar::TextDiff::from_lines(current.as_deref().unwrap_or(""), module)
+                    .unified_diff()
+                    .context_radius(3)
+                    .header(
+                        &format!("{name} (committed)"),
+                        &format!("{name} (expected)"),
+                    )
+                    .to_string(),
+            );
+        }
+    }
+    for stale in stale_files(&loaded.config.out_dir, &files) {
+        diff.push_str(&format!(
+            "{} is no longer generated; delete it\n",
+            stale.display()
+        ));
+    }
+    if !diff.is_empty() {
         return Ok(CheckOutcome::Stale { result, diff });
     }
 

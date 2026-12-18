@@ -5,7 +5,12 @@ pub enum QueryMode {
     One,
     MaybeOne,
     Many,
+    /// `:nonEmpty`: like `:many`, but fails on zero rows.
+    NonEmpty,
     Exec,
+    /// `:execrows`: runs an INSERT, UPDATE or DELETE and returns the number
+    /// of rows it changed.
+    ExecRows,
 }
 
 impl QueryMode {
@@ -14,9 +19,27 @@ impl QueryMode {
             "one" => Some(Self::One),
             "maybeOne" => Some(Self::MaybeOne),
             "many" => Some(Self::Many),
+            "nonEmpty" => Some(Self::NonEmpty),
             "exec" => Some(Self::Exec),
+            "execrows" | "execRows" => Some(Self::ExecRows),
             _ => None,
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::MaybeOne => "maybeOne",
+            Self::Many => "many",
+            Self::NonEmpty => "nonEmpty",
+            Self::Exec => "exec",
+            Self::ExecRows => "execrows",
+        }
+    }
+
+    /// Whether the query's own columns become the result.
+    pub fn returns_rows(self) -> bool {
+        !matches!(self, Self::Exec | Self::ExecRows)
     }
 }
 
@@ -25,6 +48,8 @@ pub struct ParsedParameter {
     pub name: String,
     /// 1-based placeholder index (`$1`, `$2`, ...).
     pub index: usize,
+    /// Written `@name?`: the parameter accepts null.
+    pub nullable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

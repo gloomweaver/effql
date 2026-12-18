@@ -828,3 +828,69 @@ DELETE FROM posts WHERE editor_id = @editor;
     };
     assert!(error.to_string().contains("--check-plans needs a database"));
 }
+
+#[test]
+fn per_file_layout_writes_one_module_per_sql_file() {
+    let Some(fixture) = Fixture::new(
+        BLOG,
+        "-- name: GetUser :one\nSELECT id, email FROM users WHERE id = @id;\n",
+    ) else {
+        return;
+    };
+    std::fs::write(
+        fixture.path().join("sql/posts.sql"),
+        "-- name: DeletePosts :execrows\nDELETE FROM posts WHERE id IN (@ids[]);\n",
+    )
+    .unwrap();
+    let config = fixture.path().join("effql.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let per_file = toml.replace(
+        "out_dir = \"./generated\"\n",
+        "out_dir = \"./generated\"\nlayout = \"per-file\"\nbrands = [\"keys\"]\n",
+    );
+    std::fs::write(&config, &per_file).unwrap();
+
+    let result = effql::generate(fixture.path(), None, None).unwrap();
+    let out = fixture.path().join("generated");
+    let mut names: Vec<String> = result
+        .files
+        .iter()
+        .map(|p| p.strip_prefix(&out).unwrap().display().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["index.ts", "posts.ts", "queries.ts", "shared.ts"]);
+    let index = std::fs::read_to_string(out.join("index.ts")).unwrap();
+    assert!(
+        index.contains("export * from \"./shared.js\";\nexport * from \"./posts.js\";"),
+        "{index}"
+    );
+    let posts = std::fs::read_to_string(out.join("posts.ts")).unwrap();
+    assert!(
+        posts.contains("import { PostId } from \"./shared.js\";"),
+        "{posts}"
+    );
+    assert!(posts.contains("ids: Schema.Array(PostId),"), "{posts}");
+    assert!(
+        posts.contains("Effect.map((result) => result.rows),"),
+        "{posts}"
+    );
+    assert!(matches!(
+        effql::check(fixture.path(), None, None).unwrap(),
+        effql::CheckOutcome::UpToDate(_)
+    ));
+
+    // Back to one module: check flags the leftover files, generate removes them.
+    std::fs::write(&config, &toml).unwrap();
+    let effql::CheckOutcome::Stale { diff, .. } = effql::check(fixture.path(), None, None).unwrap()
+    else {
+        panic!("leftover per-file modules not reported");
+    };
+    assert!(diff.contains("posts.ts is no longer generated"), "{diff}");
+    effql::generate(fixture.path(), None, None).unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["index.ts"]);
+}

@@ -22,11 +22,21 @@ struct UserConfig {
     cache_dir: Option<String>,
     queries: Vec<String>,
     out_dir: String,
+    /// "single" (default): everything in out_dir/index.ts. "per-file": one
+    /// module per .sql file, shared.ts, and an index.ts that re-exports them.
+    #[serde(default)]
+    layout: Option<String>,
+    /// Extension of imports between generated files (default ".js").
+    #[serde(default)]
+    import_extension: Option<String>,
     /// Directory of `<id>_<name>.sql` migrations that define the schema.
     #[serde(default)]
     migrations: Option<String>,
     #[serde(default)]
     types: BTreeMap<String, UserTypeOverride>,
+    /// Overrides for one column, keyed "table.column" or "schema.table.column".
+    #[serde(default)]
+    columns: BTreeMap<String, UserTypeOverride>,
     #[serde(default)]
     shadow: UserShadowConfig,
     /// Branded types to generate: "keys" (primary keys and the foreign keys
@@ -94,6 +104,7 @@ pub struct ResolvedConfig {
     db_url: Setting,
     pub query_patterns: Vec<String>,
     pub out_dir: PathBuf,
+    pub layout: crate::generator::Layout,
     /// Migrations directory, when the schema comes from migrations.
     pub migrations_dir: Option<PathBuf>,
     /// Server for the scratch database built from migrations.
@@ -109,6 +120,8 @@ pub struct ResolvedConfig {
     pub constraint_errors: bool,
     /// Overrides keyed by lowercase Postgres type name.
     pub types: BTreeMap<String, TsType>,
+    /// Overrides keyed by "table.column" or "schema.table.column".
+    pub columns: BTreeMap<String, TsType>,
 }
 
 /// A connection string that may be unset; the reason is kept for the error
@@ -239,6 +252,22 @@ pub fn parse_config(
         }
     }
 
+    let per_file = match user.layout.as_deref() {
+        None | Some("single") => false,
+        Some("per-file") => true,
+        Some(other) => bail!(
+            "Unknown layout \"{other}\" in {}: expected \"single\" or \"per-file\"",
+            config_file.display()
+        ),
+    };
+    let import_extension = user.import_extension.unwrap_or_else(|| ".js".to_owned());
+    if !matches!(import_extension.as_str(), ".js" | ".ts" | "") {
+        bail!(
+            "Unknown import_extension \"{import_extension}\" in {}: expected \".js\", \".ts\" or \"\"",
+            config_file.display()
+        );
+    }
+
     if user.queries.is_empty() {
         bail!("queries must contain at least one glob pattern");
     }
@@ -255,6 +284,10 @@ pub fn parse_config(
 
     Ok(ResolvedConfig {
         out_dir: normalize(&root_dir.join(&user.out_dir)),
+        layout: crate::generator::Layout {
+            per_file,
+            import_extension,
+        },
         migrations_dir: user
             .migrations
             .filter(|dir| !dir.is_empty())
@@ -271,6 +304,19 @@ pub fn parse_config(
         config_file,
         db_url,
         query_patterns: user.queries,
+        columns: user
+            .columns
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name,
+                    TsType {
+                        ts_type: value.ts_type,
+                        schema: value.schema,
+                    },
+                )
+            })
+            .collect(),
         types: user
             .types
             .into_iter()

@@ -142,6 +142,9 @@ pub struct ParamColumn {
     /// `col = ANY($n)`: the parameter is an array of the column's values.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub any: bool,
+    /// The column, for `[columns]` overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ColumnOrigin>,
     #[serde(flatten)]
     pub facts: ColumnFacts,
 }
@@ -360,22 +363,34 @@ fn describe_param_columns(
     let names: Vec<&str> = candidates.iter().map(|c| c.2.as_str()).collect();
     let rows = client
         .query(
-            "SELECT r.i::int4, a.attrelid, a.attnum
+            "SELECT r.i::int4, a.attrelid, a.attnum, n.nspname::text, c.relname::text
              FROM unnest($1::oid[], $2::text[]) WITH ORDINALITY AS r(rel, name, i)
              JOIN pg_attribute a ON a.attrelid = r.rel AND a.attname = r.name
-               AND a.attnum > 0 AND NOT a.attisdropped",
+               AND a.attnum > 0 AND NOT a.attisdropped
+             JOIN pg_class c ON c.oid = a.attrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace",
             &[&rels, &names],
         )
         .context("Could not resolve the columns parameters are compared with")?;
 
     // Keep uses that resolve to exactly one column.
     let mut resolved: HashMap<usize, Vec<(u32, i16)>> = HashMap::new();
+    let mut names: HashMap<(u32, i16), ColumnOrigin> = HashMap::new();
     for row in rows {
         let candidate = row.get::<_, i32>(0) as usize - 1;
+        let key = (row.get(1), row.get(2));
         resolved
             .entry(candidates[candidate].0)
             .or_default()
-            .push((row.get(1), row.get(2)));
+            .push(key);
+        names.insert(
+            key,
+            ColumnOrigin {
+                schema: row.get(3),
+                table: row.get(4),
+                column: candidates[candidate].2.clone(),
+            },
+        );
     }
     let mut uses: Vec<(usize, (u32, i16))> = resolved
         .into_iter()
@@ -388,24 +403,24 @@ fn describe_param_columns(
     let mut params: Vec<ParamColumn> = Vec::new();
     for (index, origin) in uses {
         let used = &info.params[index];
-        let Some(facts) = facts.get(&origin).filter(|f| !f.is_empty()) else {
-            continue;
-        };
         let param = ParamColumn {
             number: used.number,
             any: used.any,
-            facts: facts.clone(),
+            origin: names.get(&origin).cloned(),
+            facts: facts.get(&origin).cloned().unwrap_or_default(),
         };
-        // A parameter used against two different columns gets no brand.
+        // A parameter used against two different columns gets no brand
+        // and no column override.
         match params.iter().position(|p| p.number == used.number) {
             Some(existing) if params[existing] != param => {
                 params[existing].facts = ColumnFacts::default();
+                params[existing].origin = None;
             }
             Some(_) => {}
             None => params.push(param),
         }
     }
-    params.retain(|p| !p.facts.is_empty());
+    params.retain(|p| !p.facts.is_empty() || p.origin.is_some());
     params.sort_by_key(|p| p.number);
     Ok(params)
 }
